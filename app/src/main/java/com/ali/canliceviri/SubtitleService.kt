@@ -27,12 +27,17 @@ import android.view.WindowManager
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
+import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 
 class SubtitleService : Service() {
@@ -43,22 +48,27 @@ class SubtitleService : Service() {
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
     private var translator: Translator? = null
-    private val textRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private var textRecognizer: TextRecognizer? = null
     private val handler = Handler(Looper.getMainLooper())
 
     private var currentSrc = ""
     private var currentTgt = ""
     private var lastText = ""
     private var isProcessing = false
+    private var isModelReady = false
     private var emptyCount = 0
+    private var captureWidth = 0
+    private var captureHeight = 0
     private var overlayTopRatio = 0.72f
     private var overlayBottomRatio = 0.88f
 
     private val scanLoop = object : Runnable {
         override fun run() {
             applySavedStyle()
+            refreshEnginesIfNeeded()
+            checkOrientationChange()
             processLatestFrame()
-            handler.postDelayed(this, 850)
+            handler.postDelayed(this, 750)
         }
     }
 
@@ -83,13 +93,12 @@ class SubtitleService : Service() {
             if (!::subtitleView.isInitialized) {
                 setupFloatingWindow()
             }
-            refreshTranslator()
+            refreshEnginesIfNeeded()
 
             val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             mediaProjection?.stop()
             mediaProjection = manager.getMediaProjection(resultCode, data)
 
-            // Android 14+ için zorunlu callback kaydı
             mediaProjection?.registerCallback(object : MediaProjection.Callback() {
                 override fun onStop() {
                     stopSelf()
@@ -116,7 +125,7 @@ class SubtitleService : Service() {
         }
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Canlı Çeviri Aktif")
-            .setContentText("Videodaki altyazılar anlık çevriliyor")
+            .setContentText("Videodaki altyazılar taranıyor")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .build()
 
@@ -127,20 +136,27 @@ class SubtitleService : Service() {
         }
     }
 
+    private fun checkOrientationChange() {
+        val metrics = resources.displayMetrics
+        if (metrics.widthPixels != captureWidth || metrics.heightPixels != captureHeight) {
+            setupVirtualDisplay()
+        }
+    }
+
     private fun setupVirtualDisplay() {
         val metrics = resources.displayMetrics
-        val width = metrics.widthPixels.coerceAtLeast(1)
-        val height = metrics.heightPixels.coerceAtLeast(1)
+        captureWidth = metrics.widthPixels.coerceAtLeast(1)
+        captureHeight = metrics.heightPixels.coerceAtLeast(1)
         val density = metrics.densityDpi
 
         virtualDisplay?.release()
         imageReader?.close()
 
-        imageReader = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 2)
+        imageReader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
         virtualDisplay = mediaProjection?.createVirtualDisplay(
             "CanliCeviriEkran",
-            width,
-            height,
+            captureWidth,
+            captureHeight,
             density,
             DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
             imageReader?.surface,
@@ -162,20 +178,50 @@ class SubtitleService : Service() {
         subtitleView.setBackgroundColor(Color.argb(alphaByte, 0, 0, 0))
     }
 
-    private fun refreshTranslator() {
+    private fun refreshEnginesIfNeeded() {
         val prefs = getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE)
         val src = prefs.getString("src", TranslateLanguage.ENGLISH) ?: TranslateLanguage.ENGLISH
         val tgt = prefs.getString("tgt", TranslateLanguage.TURKISH) ?: TranslateLanguage.TURKISH
 
-        if (src != currentSrc || tgt != currentTgt || translator == null) {
-            translator?.close()
+        if (src != currentSrc || tgt != currentTgt || translator == null || textRecognizer == null) {
             currentSrc = src
             currentTgt = tgt
+            isModelReady = false
+            lastText = ""
+
+            textRecognizer?.close()
+            textRecognizer = when (src) {
+                TranslateLanguage.JAPANESE -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+                TranslateLanguage.KOREAN -> TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
+                TranslateLanguage.CHINESE -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+                else -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+            }
+
+            translator?.close()
             val options = TranslatorOptions.Builder()
                 .setSourceLanguage(src)
                 .setTargetLanguage(tgt)
                 .build()
-            translator = Translation.getClient(options)
+            val newTranslator = Translation.getClient(options)
+            translator = newTranslator
+
+            if (::subtitleView.isInitialized) {
+                subtitleView.text = "Dil paketi hazırlanıyor..."
+                subtitleView.visibility = View.VISIBLE
+            }
+
+            newTranslator.downloadModelIfNeeded(DownloadConditions.Builder().build())
+                .addOnSuccessListener {
+                    isModelReady = true
+                    if (::subtitleView.isInitialized) {
+                        subtitleView.text = "Hazır! Videodaki altyazı bekleniyor..."
+                    }
+                }
+                .addOnFailureListener {
+                    if (::subtitleView.isInitialized) {
+                        subtitleView.text = "Dil paketi indirilemedi (İnternet gerekli)"
+                    }
+                }
         }
     }
 
@@ -242,8 +288,9 @@ class SubtitleService : Service() {
     }
 
     private fun processLatestFrame() {
-        if (isProcessing) return
+        if (isProcessing || !isModelReady) return
         val reader = imageReader ?: return
+        val recognizer = textRecognizer ?: return
         val image = try {
             reader.acquireLatestImage()
         } catch (e: Exception) {
@@ -260,28 +307,32 @@ class SubtitleService : Service() {
             val rowStride = plane.rowStride
             val rowPadding = rowStride - pixelStride * image.width
 
-            val fullBitmap = Bitmap.createBitmap(
+            val rawBitmap = Bitmap.createBitmap(
                 image.width + rowPadding / pixelStride,
                 image.height,
                 Bitmap.Config.ARGB_8888
             )
-            fullBitmap.copyPixelsFromBuffer(buffer)
+            rawBitmap.copyPixelsFromBuffer(buffer)
+            val imgW = image.width
+            val imgH = image.height
             image.close()
 
-            val h = fullBitmap.height
-            val w = image.width
-            val cropTop = (h * 0.55).toInt()
-            val cropHeight = (h * 0.38).toInt()
-            val cropped = Bitmap.createBitmap(fullBitmap, 0, cropTop, w, cropHeight)
-            fullBitmap.recycle()
+            // Dikey videolarda üstteki video alanını (%20-%45) ve alttaki altyazı alanını (%55-%92) kapsa
+            val isLandscape = imgW > imgH
+            val cropTop = if (isLandscape) (imgH * 0.50).toInt() else (imgH * 0.22).toInt()
+            val cropBottom = if (isLandscape) (imgH * 0.94).toInt() else (imgH * 0.90).toInt()
+            val cropHeight = (cropBottom - cropTop).coerceAtLeast(10)
+
+            val cropped = Bitmap.createBitmap(rawBitmap, 0, cropTop, imgW, cropHeight)
+            rawBitmap.recycle()
 
             val inputImage = InputImage.fromBitmap(cropped, 0)
-            textRecognizer.process(inputImage)
+            recognizer.process(inputImage)
                 .addOnSuccessListener { visionText ->
                     val validLines = mutableListOf<String>()
                     for (block in visionText.textBlocks) {
                         val box = block.boundingBox ?: continue
-                        val blockCenterY = (cropTop + box.centerY()).toFloat() / h.toFloat()
+                        val blockCenterY = (cropTop + box.centerY()).toFloat() / imgH.toFloat()
                         val hitsOwnOverlay = subtitleView.visibility == View.VISIBLE &&
                                 blockCenterY in (overlayTopRatio - 0.03f)..(overlayBottomRatio + 0.03f)
                         if (!hitsOwnOverlay) {
@@ -296,10 +347,20 @@ class SubtitleService : Service() {
 
                     val lower = detected.lowercase()
                     val isNoise = lower.contains("altyazı bekleniyor") ||
+                            lower.contains("videodaki altyazı bekleniyor") ||
+                            lower.contains("dil paketi") ||
                             lower.contains("reklamı atla") ||
                             lower.contains("skip ad")
 
-                    if (detected.length >= 4 && detected.contains(" ") && !isNoise) {
+                    // Japonca/Korece/Çince 2 karakterde bile tam anlam taşır; Latin dillerinde en az 3 harf
+                    val minLen = if (currentSrc in listOf(
+                            TranslateLanguage.JAPANESE,
+                            TranslateLanguage.KOREAN,
+                            TranslateLanguage.CHINESE
+                        )
+                    ) 2 else 3
+
+                    if (detected.length >= minLen && !isNoise) {
                         emptyCount = 0
                         translateAndShow(detected)
                     } else {
@@ -323,7 +384,6 @@ class SubtitleService : Service() {
     private fun translateAndShow(sourceText: String) {
         if (sourceText == lastText) return
         lastText = sourceText
-        refreshTranslator()
         translator?.translate(sourceText)
             ?.addOnSuccessListener { translated ->
                 subtitleView.text = translated
@@ -341,6 +401,6 @@ class SubtitleService : Service() {
             try { windowManager.removeView(subtitleView) } catch (_: Exception) {}
         }
         translator?.close()
-        textRecognizer.close()
+        textRecognizer?.close()
     }
 }
