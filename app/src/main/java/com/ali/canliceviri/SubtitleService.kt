@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
@@ -24,6 +25,8 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
@@ -43,7 +46,12 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 class SubtitleService : Service() {
 
     private lateinit var windowManager: WindowManager
+    private lateinit var subtitleContainer: LinearLayout
     private lateinit var subtitleView: TextView
+    private lateinit var pauseBtn: TextView
+    private lateinit var scanBox: FrameLayout
+    private lateinit var scanParams: WindowManager.LayoutParams
+
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
@@ -55,20 +63,21 @@ class SubtitleService : Service() {
     private var currentTgt = ""
     private var lastText = ""
     private var isProcessing = false
+    private var isPaused = false
     private var isModelReady = false
     private var emptyCount = 0
     private var captureWidth = 0
     private var captureHeight = 0
-    private var overlayTopRatio = 0.72f
-    private var overlayBottomRatio = 0.88f
 
     private val scanLoop = object : Runnable {
         override fun run() {
             applySavedStyle()
             refreshEnginesIfNeeded()
             checkOrientationChange()
-            processLatestFrame()
-            handler.postDelayed(this, 750)
+            if (!isPaused) {
+                processLatestFrame()
+            }
+            handler.postDelayed(this, 650)
         }
     }
 
@@ -90,8 +99,8 @@ class SubtitleService : Service() {
 
         try {
             startForegroundNotification()
-            if (!::subtitleView.isInitialized) {
-                setupFloatingWindow()
+            if (!::subtitleContainer.isInitialized) {
+                setupFloatingWindows()
             }
             refreshEnginesIfNeeded()
 
@@ -125,7 +134,7 @@ class SubtitleService : Service() {
         }
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Canlı Çeviri Aktif")
-            .setContentText("Videodaki altyazılar taranıyor")
+            .setContentText("Sarı çerçeveyi videodaki altyazının üzerine sürükleyin")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .build()
 
@@ -170,12 +179,12 @@ class SubtitleService : Service() {
         val prefs = getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE)
         val size = prefs.getInt("text_size", 18).toFloat()
         val color = prefs.getInt("text_color", Color.WHITE)
-        val alphaPercent = prefs.getInt("bg_alpha", 80)
+        val alphaPercent = prefs.getInt("bg_alpha", 85)
         val alphaByte = ((alphaPercent / 100.0) * 255).toInt().coerceIn(0, 255)
 
         subtitleView.textSize = size
         subtitleView.setTextColor(color)
-        subtitleView.setBackgroundColor(Color.argb(alphaByte, 0, 0, 0))
+        subtitleContainer.setBackgroundColor(Color.argb(alphaByte, 0, 0, 0))
     }
 
     private fun refreshEnginesIfNeeded() {
@@ -214,7 +223,7 @@ class SubtitleService : Service() {
                 .addOnSuccessListener {
                     isModelReady = true
                     if (::subtitleView.isInitialized) {
-                        subtitleView.text = "Hazır! Videodaki altyazı bekleniyor..."
+                        subtitleView.text = "Hazır! Sarı çerçeveyi altyazının üstüne getirin"
                     }
                 }
                 .addOnFailureListener {
@@ -225,16 +234,8 @@ class SubtitleService : Service() {
         }
     }
 
-    private fun setupFloatingWindow() {
+    private fun setupFloatingWindows() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
-        subtitleView = TextView(this).apply {
-            text = "Altyazı bekleniyor... (Sürükleyerek taşıyın)"
-            gravity = Gravity.CENTER
-            setPadding(32, 18, 32, 18)
-            setShadowLayer(4f, 2f, 2f, Color.BLACK)
-        }
-        applySavedStyle()
-
         val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
@@ -242,7 +243,148 @@ class SubtitleService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        val params = WindowManager.LayoutParams(
+        // 1. HEDEF ALTYAZI OKUMA ÇERÇEVESİ (Sarı ince kenarlık - sadece içindeki yazıyı okur)
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+
+        scanBox = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(Color.argb(18, 255, 235, 59))
+                setStroke(4, Color.argb(200, 255, 235, 59))
+                cornerRadius = 12f
+            }
+        }
+
+        val hintLabel = TextView(this).apply {
+            text = "Altyazı Alanı (Sürükle)"
+            textSize = 11f
+            setTextColor(Color.argb(210, 255, 235, 59))
+            setPadding(12, 4, 12, 4)
+        }
+        scanBox.addView(hintLabel)
+
+        // Sağ alt köşeden boyutlandırma tutamacı
+        val resizeHandle = TextView(this).apply {
+            text = "◢"
+            textSize = 16f
+            setTextColor(Color.YELLOW)
+            setPadding(16, 8, 12, 6)
+        }
+        val handleLp = FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT,
+            Gravity.BOTTOM or Gravity.END
+        )
+        scanBox.addView(resizeHandle, handleLp)
+
+        scanParams = WindowManager.LayoutParams(
+            (screenW * 0.86).toInt(),
+            (screenH * 0.14).toInt(),
+            layoutType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (screenW * 0.07).toInt()
+            y = (screenH * 0.62).toInt()
+        }
+
+        // Çerçeveyi sürükleme
+        scanBox.setOnTouchListener(object : View.OnTouchListener {
+            private var initX = 0
+            private var initY = 0
+            private var touchX = 0f
+            private var touchY = 0f
+            override fun onTouch(v: View, event: MotionEvent): Boolean {
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        initX = scanParams.x
+                        initY = scanParams.y
+                        touchX = event.rawX
+                        touchY = event.rawY
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        scanParams.x = (initX + (event.rawX - touchX).toInt()).coerceAtLeast(0)
+                        scanParams.y = (initY + (event.rawY - touchY).toInt()).coerceAtLeast(0)
+                        windowManager.updateViewLayout(scanBox, scanParams)
+                        lastText = ""
+                        return true
+                    }
+                }
+                return false
+            }
+        })
+
+        // Çerçeveyi büyütüp küçültme
+        resizeHandle.setOnTouchListener(object : View.OnTouchListener {
+            private var initW = 0
+            private var initH = 0
+            private var touchX = 0f
+            private var touchY = 0f
+            override fun onTouch(v: View, event: MotionEvent): Boolean {
+                when (event.action) {
+                    MotionEvent.ACTION_DOWN -> {
+                        initW = scanParams.width
+                        initH = scanParams.height
+                        touchX = event.rawX
+                        touchY = event.rawY
+                        return true
+                    }
+                    MotionEvent.ACTION_MOVE -> {
+                        scanParams.width = (initW + (event.rawX - touchX).toInt()).coerceIn(180, screenW)
+                        scanParams.height = (initH + (event.rawY - touchY).toInt()).coerceIn(70, (screenH * 0.5).toInt())
+                        windowManager.updateViewLayout(scanBox, scanParams)
+                        lastText = ""
+                        return true
+                    }
+                }
+                return false
+            }
+        })
+
+        windowManager.addView(scanBox, scanParams)
+
+        // 2. ÇEVİRİ SONUÇ KUTUSU + DURAKLATMA DÜĞMESİ
+        subtitleContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(24, 14, 16, 14)
+        }
+
+        subtitleView = TextView(this).apply {
+            text = "Sarı çerçeveyi videodaki altyazıya getirin"
+            gravity = Gravity.CENTER
+            setShadowLayer(4f, 2f, 2f, Color.BLACK)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        pauseBtn = TextView(this).apply {
+            text = "⏸"
+            textSize = 20f
+            setTextColor(Color.YELLOW)
+            setPadding(20, 8, 12, 8)
+            setOnClickListener {
+                isPaused = !isPaused
+                if (isPaused) {
+                    text = "▶"
+                    scanBox.visibility = View.INVISIBLE
+                    subtitleView.text = "Duraklatıldı (Devam için ▶ basın)"
+                    subtitleView.visibility = View.VISIBLE
+                } else {
+                    text = "⏸"
+                    scanBox.visibility = View.VISIBLE
+                    lastText = ""
+                    subtitleView.text = "Altyazı taranıyor..."
+                }
+            }
+        }
+
+        subtitleContainer.addView(subtitleView)
+        subtitleContainer.addView(pauseBtn)
+        applySavedStyle()
+
+        val subParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             layoutType,
@@ -250,7 +392,7 @@ class SubtitleService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = 140
+            y = 120
         }
 
         subtitleView.setOnTouchListener(object : View.OnTouchListener {
@@ -259,14 +401,13 @@ class SubtitleService : Service() {
             override fun onTouch(v: View, event: MotionEvent): Boolean {
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
-                        initialY = params.y
+                        initialY = subParams.y
                         initialTouchY = event.rawY
                         return true
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        params.y = initialY - (event.rawY - initialTouchY).toInt()
-                        windowManager.updateViewLayout(subtitleView, params)
-                        updateOverlayRatios()
+                        subParams.y = initialY - (event.rawY - initialTouchY).toInt()
+                        windowManager.updateViewLayout(subtitleContainer, subParams)
                         return true
                     }
                 }
@@ -274,16 +415,30 @@ class SubtitleService : Service() {
             }
         })
 
-        windowManager.addView(subtitleView, params)
+        windowManager.addView(subtitleContainer, subParams)
     }
 
-    private fun updateOverlayRatios() {
-        val loc = IntArray(2)
-        subtitleView.getLocationOnScreen(loc)
-        val screenH = resources.displayMetrics.heightPixels.toFloat()
-        if (screenH > 0) {
-            overlayTopRatio = (loc[1] / screenH).coerceIn(0f, 1f)
-            overlayBottomRatio = ((loc[1] + subtitleView.height) / screenH).coerceIn(0f, 1f)
+    private fun filterBySelectedScript(raw: String): String {
+        return when (currentSrc) {
+            // Korece seçiliyse sadece Hangul karakterlerini al, alttaki İngilizce/Çince yazıları karıştırma
+            TranslateLanguage.KOREAN -> raw.filter { ch ->
+                ch in '\uAC00'..'\uD7AF' || ch in '\u1100'..'\u11FF' || ch in '\u3130'..'\u318F' || ch == ' ' || ch == '?' || ch == '!' || ch == '.'
+            }.replace(Regex("\\s+"), " ").trim()
+
+            // Japonca seçiliyse Hiragana, Katakana ve Kanji al
+            TranslateLanguage.JAPANESE -> raw.filter { ch ->
+                ch in '\u3040'..'\u30FF' || ch in '\u4E00'..'\u9FFF' || ch == ' ' || ch == '。' || ch == '、'
+            }.replace(Regex("\\s+"), " ").trim()
+
+            // Çince seçiliyse CJK karakterlerini al
+            TranslateLanguage.CHINESE -> raw.filter { ch ->
+                ch in '\u4E00'..'\u9FFF' || ch == ' ' || ch == '。' || ch == '，'
+            }.replace(Regex("\\s+"), " ").trim()
+
+            // İngilizce/Avrupa dilleri seçiliyse sadece Latin harflerini al, üstteki Korece/Çinceyi karıştırma
+            else -> raw.filter { ch ->
+                ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch in " .,?!'\"-:;äöüßéèêàâçñ"
+            }.replace(Regex("\\s+"), " ").trim()
         }
     }
 
@@ -298,7 +453,6 @@ class SubtitleService : Service() {
         } ?: return
 
         isProcessing = true
-        updateOverlayRatios()
 
         try {
             val plane = image.planes[0]
@@ -317,42 +471,26 @@ class SubtitleService : Service() {
             val imgH = image.height
             image.close()
 
-            // Dikey videolarda üstteki video alanını (%20-%45) ve alttaki altyazı alanını (%55-%92) kapsa
-            val isLandscape = imgW > imgH
-            val cropTop = if (isLandscape) (imgH * 0.50).toInt() else (imgH * 0.22).toInt()
-            val cropBottom = if (isLandscape) (imgH * 0.94).toInt() else (imgH * 0.90).toInt()
-            val cropHeight = (cropBottom - cropTop).coerceAtLeast(10)
+            // YALNIZCA SARI OKUMA ÇERÇEVESİNİN İÇİNİ KES (Menü ve kanal adları tamamen dışarıda kalır)
+            val loc = IntArray(2)
+            scanBox.getLocationOnScreen(loc)
+            val cropX = loc[0].coerceIn(0, (imgW - 20).coerceAtLeast(0))
+            val cropY = loc[1].coerceIn(0, (imgH - 20).coerceAtLeast(0))
+            val cropW = scanBox.width.coerceIn(20, (imgW - cropX).coerceAtLeast(20))
+            val cropH = scanBox.height.coerceIn(20, (imgH - cropY).coerceAtLeast(20))
 
-            val cropped = Bitmap.createBitmap(rawBitmap, 0, cropTop, imgW, cropHeight)
+            val cropped = Bitmap.createBitmap(rawBitmap, cropX, cropY, cropW, cropH)
             rawBitmap.recycle()
 
             val inputImage = InputImage.fromBitmap(cropped, 0)
             recognizer.process(inputImage)
                 .addOnSuccessListener { visionText ->
-                    val validLines = mutableListOf<String>()
-                    for (block in visionText.textBlocks) {
-                        val box = block.boundingBox ?: continue
-                        val blockCenterY = (cropTop + box.centerY()).toFloat() / imgH.toFloat()
-                        val hitsOwnOverlay = subtitleView.visibility == View.VISIBLE &&
-                                blockCenterY in (overlayTopRatio - 0.03f)..(overlayBottomRatio + 0.03f)
-                        if (!hitsOwnOverlay) {
-                            validLines.add(block.text)
-                        }
-                    }
+                    val rawJoined = visionText.text.replace("\n", " ").trim()
+                    val filtered = filterBySelectedScript(rawJoined)
 
-                    val detected = validLines.joinToString(" ")
-                        .replace("\n", " ")
-                        .replace(Regex("\\s+"), " ")
-                        .trim()
+                    val lower = filtered.lowercase()
+                    val isNoise = lower.contains("altyazı alanı") || lower.contains("sürükle")
 
-                    val lower = detected.lowercase()
-                    val isNoise = lower.contains("altyazı bekleniyor") ||
-                            lower.contains("videodaki altyazı bekleniyor") ||
-                            lower.contains("dil paketi") ||
-                            lower.contains("reklamı atla") ||
-                            lower.contains("skip ad")
-
-                    // Japonca/Korece/Çince 2 karakterde bile tam anlam taşır; Latin dillerinde en az 3 harf
                     val minLen = if (currentSrc in listOf(
                             TranslateLanguage.JAPANESE,
                             TranslateLanguage.KOREAN,
@@ -360,47 +498,4 @@ class SubtitleService : Service() {
                         )
                     ) 2 else 3
 
-                    if (detected.length >= minLen && !isNoise) {
-                        emptyCount = 0
-                        translateAndShow(detected)
-                    } else {
-                        emptyCount++
-                        if (emptyCount >= 2) {
-                            subtitleView.visibility = View.INVISIBLE
-                            lastText = ""
-                        }
-                    }
-                }
-                .addOnCompleteListener {
-                    cropped.recycle()
-                    isProcessing = false
-                }
-        } catch (e: Exception) {
-            try { image.close() } catch (_: Exception) {}
-            isProcessing = false
-        }
-    }
-
-    private fun translateAndShow(sourceText: String) {
-        if (sourceText == lastText) return
-        lastText = sourceText
-        translator?.translate(sourceText)
-            ?.addOnSuccessListener { translated ->
-                subtitleView.text = translated
-                subtitleView.visibility = View.VISIBLE
-            }
-    }
-
-    override fun onDestroy() {
-        super.onDestroy()
-        handler.removeCallbacks(scanLoop)
-        virtualDisplay?.release()
-        imageReader?.close()
-        mediaProjection?.stop()
-        if (::subtitleView.isInitialized) {
-            try { windowManager.removeView(subtitleView) } catch (_: Exception) {}
-        }
-        translator?.close()
-        textRecognizer?.close()
-    }
-}
+                    if (filtered.length >= minLen && !i
