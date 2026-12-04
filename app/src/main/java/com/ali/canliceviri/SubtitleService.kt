@@ -1,89 +1,60 @@
 package com.ali.canliceviri
 
-import android.app.Activity
-import android.app.NotificationChannel
-import android.app.NotificationManager
-import android.app.Service
+import android.accessibilityservice.AccessibilityService
 import android.content.Context
-import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
-import android.media.projection.MediaProjection
-import android.media.projection.MediaProjectionManager
-import android.os.Build
-import android.os.Bundle
-import android.os.IBinder
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.View
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
-import androidx.core.app.NotificationCompat
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
-import java.util.Locale
 
-class SubtitleService : Service() {
+class SubtitleService : AccessibilityService() {
 
     private lateinit var windowManager: WindowManager
     private lateinit var subtitleView: TextView
-    private var mediaProjection: MediaProjection? = null
-    private lateinit var translator: Translator
-    private var speechRecognizer: SpeechRecognizer? = null
+    private var translator: Translator? = null
+    private var currentSrc = ""
+    private var currentTgt = ""
+    private var lastText = ""
 
-    override fun onBind(intent: Intent?): IBinder? = null
-
-    override fun onCreate() {
-        super.onCreate()
-        startForegroundNotification()
-        setupTranslator()
+    override fun onServiceConnected() {
+        super.onServiceConnected()
         setupFloatingWindow()
-        startListening()
+        refreshTranslator()
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val resultCode = intent?.getIntExtra("RESULT_CODE", Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
-        val data: Intent? = intent?.getParcelableExtra("DATA")
-        if (resultCode == Activity.RESULT_OK && data != null) {
-            val mgr = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-            mediaProjection = mgr.getMediaProjection(resultCode, data)
+    private fun refreshTranslator() {
+        val prefs = getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE)
+        val src = prefs.getString("src", TranslateLanguage.ENGLISH) ?: TranslateLanguage.ENGLISH
+        val tgt = prefs.getString("tgt", TranslateLanguage.TURKISH) ?: TranslateLanguage.TURKISH
+
+        if (src != currentSrc || tgt != currentTgt || translator == null) {
+            translator?.close()
+            currentSrc = src
+            currentTgt = tgt
+            val options = TranslatorOptions.Builder()
+                .setSourceLanguage(src)
+                .setTargetLanguage(tgt)
+                .build()
+            translator = Translation.getClient(options)
         }
-        return START_NOT_STICKY
-    }
-
-    private fun startForegroundNotification() {
-        val channelId = "canli_ceviri_kanal"
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(channelId, "Canlı Alt Yazı", NotificationManager.IMPORTANCE_LOW)
-            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
-        }
-        val notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Canlı Alt Yazı Çalışıyor")
-            .setContentText("Konuşmalar Türkçeye çevriliyor...")
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .build()
-        startForeground(1, notification)
-    }
-
-    private fun setupTranslator() {
-        val options = TranslatorOptions.Builder()
-            .setSourceLanguage(TranslateLanguage.ENGLISH)
-            .setTargetLanguage(TranslateLanguage.TURKISH)
-            .build()
-        translator = Translation.getClient(options)
     }
 
     private fun setupFloatingWindow() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         subtitleView = TextView(this).apply {
-            text = "Alt yazı bekleniyor..."
+            text = "Altyazı bekleniyor... (Sürükleyerek taşıyabilirsiniz)"
             textSize = 18f
             setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#CC000000"))
+            setBackgroundColor(Color.parseColor("#D9000000"))
             setPadding(32, 20, 32, 20)
         }
 
@@ -95,13 +66,13 @@ class SubtitleService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = 150
+            y = 160
         }
 
-        subtitleView.setOnTouchListener(object : android.view.View.OnTouchListener {
+        subtitleView.setOnTouchListener(object : View.OnTouchListener {
             private var initialY = 0
             private var initialTouchY = 0f
-            override fun onTouch(v: android.view.View, event: MotionEvent): Boolean {
+            override fun onTouch(v: View, event: MotionEvent): Boolean {
                 when (event.action) {
                     MotionEvent.ACTION_DOWN -> {
                         initialY = params.y
@@ -121,48 +92,43 @@ class SubtitleService : Service() {
         windowManager.addView(subtitleView, params)
     }
 
-    private fun startListening() {
-        speechRecognizer = SpeechRecognizer.createSpeechRecognizer(this)
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.US.toString())
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        val root = rootInActiveWindow ?: return
+        val screenHeight = resources.displayMetrics.heightPixels
+        val candidates = mutableListOf<String>()
+        collectSubtitleNodes(root, screenHeight, candidates)
+
+        val candidate = candidates.maxByOrNull { it.length } ?: return
+        if (candidate == lastText || candidate.length < 3) return
+        lastText = candidate
+
+        refreshTranslator()
+        translator?.translate(candidate)
+            ?.addOnSuccessListener { translated ->
+                subtitleView.text = translated
+            }
+    }
+
+    private fun collectSubtitleNodes(node: AccessibilityNodeInfo?, screenHeight: Int, out: MutableList<String>) {
+        if (node == null) return
+        val txt = node.text?.toString()?.trim()
+        if (!txt.isNullOrEmpty() && txt != subtitleView.text.toString() && !txt.contains("Altyazı bekleniyor")) {
+            val rect = android.graphics.Rect()
+            node.getBoundsInScreen(rect)
+            if (rect.top > screenHeight * 0.25 && rect.bottom < screenHeight * 0.92 && txt.contains(" ")) {
+                out.add(txt)
+            }
         }
-
-        speechRecognizer?.setRecognitionListener(object : RecognitionListener {
-            override fun onPartialResults(partialResults: Bundle?) {
-                val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                if (!matches.isNullOrEmpty()) translateAndShow(matches[0])
-            }
-            override fun onResults(results: Bundle?) {
-                val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                if (!matches.isNullOrEmpty()) translateAndShow(matches[0])
-                speechRecognizer?.startListening(intent)
-            }
-            override fun onError(error: Int) {
-                speechRecognizer?.startListening(intent)
-            }
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
-        speechRecognizer?.startListening(intent)
+        for (i in 0 until node.childCount) {
+            collectSubtitleNodes(node.getChild(i), screenHeight, out)
+        }
     }
 
-    private fun translateAndShow(englishText: String) {
-        translator.translate(englishText)
-            .addOnSuccessListener { turkishText ->
-                subtitleView.text = turkishText
-            }
-    }
+    override fun onInterrupt() {}
 
     override fun onDestroy() {
         super.onDestroy()
-        speechRecognizer?.destroy()
         if (::subtitleView.isInitialized) windowManager.removeView(subtitleView)
-        translator.close()
+        translator?.close()
     }
 }
