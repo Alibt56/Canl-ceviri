@@ -38,6 +38,9 @@ class MainActivity : AppCompatActivity() {
     private val languages = listOf(
         "Türkçe" to TranslateLanguage.TURKISH,
         "İngilizce" to TranslateLanguage.ENGLISH,
+        "Japonca" to TranslateLanguage.JAPANESE,
+        "Korece" to TranslateLanguage.KOREAN,
+        "Çince" to TranslateLanguage.CHINESE,
         "Almanca" to TranslateLanguage.GERMAN,
         "Arapça" to TranslateLanguage.ARABIC,
         "Rusça" to TranslateLanguage.RUSSIAN,
@@ -217,12 +220,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun downloadModel(src: String, tgt: String) {
-        statusText.text = "Durum: Dil paketi indiriliyor..."
+        statusText.text = "Durum: Dil paketi indiriliyor (Lütfen bekleyin)..."
         val options = TranslatorOptions.Builder().setSourceLanguage(src).setTargetLanguage(tgt).build()
         val translator = Translation.getClient(options)
         translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
             .addOnSuccessListener {
-                statusText.text = "Durum: Dil paketi hazır!"
+                statusText.text = "Durum: Seçilen dil paketi hazır!"
                 translator.close()
             }
             .addOnFailureListener {
