@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Arka Plan -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M0,0h108v108h-108z" />
+
+    <!-- Vurgu Çerçevesi -->
+    <path
+        android:fillColor="#1E293B"
+        android:pathData="M18,18h72a16,16 0 0,1 16,16v40a16,16 0 0,1 -16,16h-72a16,16 0 0,1 -16,-16v-40a16,16 0 0,1 16,-16z" />
+
+    <!-- Çeviri Balonu (Mavi) -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M30,30h34a6,6 0 0,1 6,6v20a6,6 0 0,1 -6,6h-22l-8,7v-7h-4a6,6 0 0,1 -6,-6v-20a6,6 0 0,1 6,-6z" />
+
+    <!-- Balon İçi A Harfi Simgesi -->
+    <path
+        android:fillColor="#0F172A"
+        android:pathData="M47,36l-7,18h4l1.5,-4h6l1.5,4h4l-7,-18h-3zM46.5,47l2,-5.5l2,5.5h-4z" />
+
+    <!-- Alt Yazı Çubukları (Altın Sarısı) -->
+    <path
+        android:fillColor="#FACC15"
+        android:pathData="M30,72h48a3,3 0 0,1 0,6h-48a3,3 0 0,1 0,-6z" />
+    <path
+        android:fillColor="#94A3B8"
+        android:pathData="M38,82h32a2.5,2.5 0 0,1 0,5h-32a2.5,2.5 0 0,1 0,-5z" />
+</vector>
