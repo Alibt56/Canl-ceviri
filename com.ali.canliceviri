@@ -38,8 +38,8 @@ class MainActivity : AppCompatActivity() {
     private val languages = listOf(
         "Türkçe" to TranslateLanguage.TURKISH,
         "İngilizce" to TranslateLanguage.ENGLISH,
-        "Japonca" to TranslateLanguage.JAPANESE,
         "Korece" to TranslateLanguage.KOREAN,
+        "Japonca" to TranslateLanguage.JAPANESE,
         "Çince" to TranslateLanguage.CHINESE,
         "Almanca" to TranslateLanguage.GERMAN,
         "Arapça" to TranslateLanguage.ARABIC,
@@ -165,7 +165,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val btnStop = Button(this).apply {
-            text = "Durdur"
+            text = "Durdur ve Kapat"
             setOnClickListener {
                 stopService(Intent(this@MainActivity, SubtitleService::class.java))
                 statusText.text = "Durum: Durduruldu."
@@ -214,13 +214,13 @@ class MainActivity : AppCompatActivity() {
             } else {
                 startService(serviceIntent)
             }
-            statusText.text = "Durum: AKTİF! Şimdi videoyu açabilirsiniz."
+            statusText.text = "Durum: AKTİF! Çerçeveyi videodaki altyazının üzerine sürükleyin."
             moveTaskToBack(true)
         }
     }
 
     private fun downloadModel(src: String, tgt: String) {
-        statusText.text = "Durum: Dil paketi indiriliyor (Lütfen bekleyin)..."
+        statusText.text = "Durum: Dil paketi kontrol ediliyor..."
         val options = TranslatorOptions.Builder().setSourceLanguage(src).setTargetLanguage(tgt).build()
         val translator = Translation.getClient(options)
         translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
