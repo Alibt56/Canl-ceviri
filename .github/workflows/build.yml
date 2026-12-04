@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Android APK and Play Store AAB
 on:
   workflow_dispatch:
   push:
@@ -23,13 +23,20 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.2'
-      - name: Build APK
+      - name: Build Debug APK and Signed Release AAB
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
-          gradle assembleDebug
+          keytool -genkey -v -keystore release.keystore -alias canliceviri -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=Ali Bato, O=CanliCeviri, L=Istanbul, C=TR"
+          gradle assembleDebug bundleRelease
+          jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 -keystore release.keystore -storepass 123456 app/build/outputs/bundle/release/app-release.aab canliceviri
       - name: Upload APK
         uses: actions/upload-artifact@v6
         with:
           name: CanliCeviri-APK
           path: app/build/outputs/apk/debug/app-debug.apk
+      - name: Upload Play Store AAB
+        uses: actions/upload-artifact@v6
+        with:
+          name: CanliCeviri-PlayStore-AAB
+          path: app/build/outputs/bundle/release/app-release.aab
           
