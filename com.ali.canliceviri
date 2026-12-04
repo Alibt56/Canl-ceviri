@@ -2,6 +2,7 @@ package com.ali.canliceviri
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -11,6 +12,8 @@ import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -32,23 +35,31 @@ class MainActivity : AppCompatActivity() {
         "Fransızca" to TranslateLanguage.FRENCH
     )
 
+    private val colors = listOf(
+        "Beyaz" to Color.WHITE,
+        "Sarı (Sinema)" to Color.YELLOW,
+        "Açık Yeşil" to Color.GREEN,
+        "Camgöbeği" to Color.CYAN
+    )
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         val prefs = getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE)
-
+        val scroll = ScrollView(this)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(50, 70, 50, 50)
+            setPadding(50, 60, 50, 60)
         }
 
         statusText = TextView(this).apply {
             text = "Durum: Dil paketi hazırlanıyor..."
             textSize = 16f
-            setPadding(0, 0, 0, 30)
+            setPadding(0, 0, 0, 24)
         }
 
-        val lblSource = TextView(this).apply { text = "Kaynak Dil (Videodaki Altyazı):" }
+        // Dil Seçimleri
+        val lblSource = TextView(this).apply { text = "Kaynak Dil (Videodaki Yazı):" }
         val spSource = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, languages.map { it.first })
             setSelection(languages.indexOfFirst { it.second == prefs.getString("src", TranslateLanguage.ENGLISH) }.coerceAtLeast(0))
@@ -56,7 +67,7 @@ class MainActivity : AppCompatActivity() {
 
         val lblTarget = TextView(this).apply {
             text = "Hedef Dil (Çevrilecek Dil):"
-            setPadding(0, 20, 0, 0)
+            setPadding(0, 16, 0, 0)
         }
         val spTarget = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, languages.map { it.first })
@@ -75,6 +86,63 @@ class MainActivity : AppCompatActivity() {
         spSource.onItemSelectedListener = onLangChanged
         spTarget.onItemSelectedListener = onLangChanged
 
+        // Yazı Boyutu Ayarı (14sp - 32sp)
+        val savedSize = prefs.getInt("text_size", 18)
+        val lblSize = TextView(this).apply {
+            text = "Yazı Boyutu: $savedSize"
+            setPadding(0, 28, 0, 0)
+        }
+        val seekSize = SeekBar(this).apply {
+            max = 18 // 14 + 18 = 32
+            progress = (savedSize - 14).coerceIn(0, 18)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    val size = 14 + p
+                    lblSize.text = "Yazı Boyutu: $size"
+                    prefs.edit().putInt("text_size", size).apply()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+
+        // Arka Plan Saydamlığı (%0 Tam Şeffaf - %100 Tam Siyah)
+        val savedAlpha = prefs.getInt("bg_alpha", 80)
+        val lblAlpha = TextView(this).apply {
+            text = "Arka Plan Koyuluğu (Saydamlık): %$savedAlpha"
+            setPadding(0, 24, 0, 0)
+        }
+        val seekAlpha = SeekBar(this).apply {
+            max = 100
+            progress = savedAlpha
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    lblAlpha.text = "Arka Plan Koyuluğu (Saydamlık): %$p"
+                    prefs.edit().putInt("bg_alpha", p).apply()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+
+        // Yazı Rengi Seçimi
+        val lblColor = TextView(this).apply {
+            text = "Altyazı Rengi:"
+            setPadding(0, 24, 0, 0)
+        }
+        val spColor = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, colors.map { it.first })
+            val savedColor = prefs.getInt("text_color", Color.WHITE)
+            setSelection(colors.indexOfFirst { it.second == savedColor }.coerceAtLeast(0))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    prefs.edit().putInt("text_color", colors[pos].second).apply()
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        }
+
+        // İzin Butonları
         val btnOverlay = Button(this).apply {
             text = "1. Üstte Gösterme İzni Ver"
             setOnClickListener {
@@ -98,16 +166,23 @@ class MainActivity : AppCompatActivity() {
         layout.addView(spSource)
         layout.addView(lblTarget)
         layout.addView(spTarget)
+        layout.addView(lblSize)
+        layout.addView(seekSize)
+        layout.addView(lblAlpha)
+        layout.addView(seekAlpha)
+        layout.addView(lblColor)
+        layout.addView(spColor)
         layout.addView(btnOverlay)
         layout.addView(btnAccessibility)
-        setContentView(layout)
+        scroll.addView(layout)
+        setContentView(scroll)
     }
 
     override fun onResume() {
         super.onResume()
         val active = isAccessibilityEnabled()
         statusText.text = if (active) {
-            "Durum: AKTİF! Videoyu açtığınızda altyazılar otomatik çevrilecek."
+            "Durum: AKTİF! Sadece videodaki yazılar okunup çevrilecek."
         } else {
             "Durum: Kapalı. Başlatmak için 1 ve 2 numaralı izinleri açın."
         }
