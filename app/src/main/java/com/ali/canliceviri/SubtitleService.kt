@@ -25,6 +25,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
@@ -63,13 +64,6 @@ class SubtitleService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onCreate() {
-        super.onCreate()
-        startForegroundNotification()
-        setupFloatingWindow()
-        refreshTranslator()
-    }
-
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val resultCode = intent?.getIntExtra("RESULT_CODE", Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
         val data = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -79,14 +73,37 @@ class SubtitleService : Service() {
             intent?.getParcelableExtra("DATA")
         }
 
-        if (resultCode == Activity.RESULT_OK && data != null) {
+        if (resultCode != Activity.RESULT_OK || data == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        try {
+            startForegroundNotification()
+            if (!::subtitleView.isInitialized) {
+                setupFloatingWindow()
+            }
+            refreshTranslator()
+
             val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             mediaProjection?.stop()
             mediaProjection = manager.getMediaProjection(resultCode, data)
+
+            // Android 14+ için zorunlu callback kaydı
+            mediaProjection?.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    stopSelf()
+                }
+            }, handler)
+
             setupVirtualDisplay()
             handler.removeCallbacks(scanLoop)
             handler.post(scanLoop)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Başlatma hatası: ${e.message}", Toast.LENGTH_LONG).show()
+            stopSelf()
         }
+
         return START_NOT_STICKY
     }
 
@@ -100,7 +117,7 @@ class SubtitleService : Service() {
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Canlı Çeviri Aktif")
             .setContentText("Videodaki altyazılar anlık çevriliyor")
-            .setSmallIcon(R.drawable.ic_launcher)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -112,8 +129,8 @@ class SubtitleService : Service() {
 
     private fun setupVirtualDisplay() {
         val metrics = resources.displayMetrics
-        val width = metrics.widthPixels
-        val height = metrics.heightPixels
+        val width = metrics.widthPixels.coerceAtLeast(1)
+        val height = metrics.heightPixels.coerceAtLeast(1)
         val density = metrics.densityDpi
 
         virtualDisplay?.release()
@@ -172,10 +189,17 @@ class SubtitleService : Service() {
         }
         applySavedStyle()
 
+        val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            layoutType,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
@@ -258,7 +282,6 @@ class SubtitleService : Service() {
                     for (block in visionText.textBlocks) {
                         val box = block.boundingBox ?: continue
                         val blockCenterY = (cropTop + box.centerY()).toFloat() / h.toFloat()
-                        // Kendi çeviri kutumuzun bulunduğu satırı yoksay
                         val hitsOwnOverlay = subtitleView.visibility == View.VISIBLE &&
                                 blockCenterY in (overlayTopRatio - 0.03f)..(overlayBottomRatio + 0.03f)
                         if (!hitsOwnOverlay) {
@@ -314,7 +337,9 @@ class SubtitleService : Service() {
         virtualDisplay?.release()
         imageReader?.close()
         mediaProjection?.stop()
-        if (::subtitleView.isInitialized) windowManager.removeView(subtitleView)
+        if (::subtitleView.isInitialized) {
+            try { windowManager.removeView(subtitleView) } catch (_: Exception) {}
+        }
         translator?.close()
         textRecognizer.close()
     }
