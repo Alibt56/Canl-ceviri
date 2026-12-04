@@ -1,12 +1,16 @@
 package com.ali.canliceviri
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.text.TextUtils
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -17,6 +21,8 @@ import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
@@ -25,6 +31,10 @@ import com.google.mlkit.nl.translate.TranslatorOptions
 class MainActivity : AppCompatActivity() {
 
     private lateinit var statusText: TextView
+    private lateinit var projectionManager: MediaProjectionManager
+    private val REQ_OVERLAY = 101
+    private val REQ_PROJECTION = 102
+
     private val languages = listOf(
         "Türkçe" to TranslateLanguage.TURKISH,
         "İngilizce" to TranslateLanguage.ENGLISH,
@@ -45,7 +55,15 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val prefs = getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 103)
+            }
+        }
+
         val scroll = ScrollView(this)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -53,12 +71,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         statusText = TextView(this).apply {
-            text = "Durum: Dil paketi hazırlanıyor..."
+            text = "Durum: Dil paketi kontrol ediliyor..."
             textSize = 16f
             setPadding(0, 0, 0, 24)
         }
 
-        // Dil Seçimleri
         val lblSource = TextView(this).apply { text = "Kaynak Dil (Videodaki Yazı):" }
         val spSource = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, languages.map { it.first })
@@ -86,14 +103,13 @@ class MainActivity : AppCompatActivity() {
         spSource.onItemSelectedListener = onLangChanged
         spTarget.onItemSelectedListener = onLangChanged
 
-        // Yazı Boyutu Ayarı (14sp - 32sp)
         val savedSize = prefs.getInt("text_size", 18)
         val lblSize = TextView(this).apply {
             text = "Yazı Boyutu: $savedSize"
-            setPadding(0, 28, 0, 0)
+            setPadding(0, 24, 0, 0)
         }
         val seekSize = SeekBar(this).apply {
-            max = 18 // 14 + 18 = 32
+            max = 18
             progress = (savedSize - 14).coerceIn(0, 18)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
@@ -106,11 +122,10 @@ class MainActivity : AppCompatActivity() {
             })
         }
 
-        // Arka Plan Saydamlığı (%0 Tam Şeffaf - %100 Tam Siyah)
         val savedAlpha = prefs.getInt("bg_alpha", 80)
         val lblAlpha = TextView(this).apply {
             text = "Arka Plan Koyuluğu (Saydamlık): %$savedAlpha"
-            setPadding(0, 24, 0, 0)
+            setPadding(0, 20, 0, 0)
         }
         val seekAlpha = SeekBar(this).apply {
             max = 100
@@ -125,10 +140,9 @@ class MainActivity : AppCompatActivity() {
             })
         }
 
-        // Yazı Rengi Seçimi
         val lblColor = TextView(this).apply {
             text = "Altyazı Rengi:"
-            setPadding(0, 24, 0, 0)
+            setPadding(0, 20, 0, 0)
         }
         val spColor = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, colors.map { it.first })
@@ -142,22 +156,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // İzin Butonları
-        val btnOverlay = Button(this).apply {
-            text = "1. Üstte Gösterme İzni Ver"
-            setOnClickListener {
-                if (!Settings.canDrawOverlays(this@MainActivity)) {
-                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-                } else {
-                    statusText.text = "Durum: Üstte gösterme izni zaten açık!"
-                }
-            }
+        val btnStart = Button(this).apply {
+            text = "Canlı Altyazı Çevirisini Başlat"
+            setOnClickListener { startCaptureFlow() }
         }
 
-        val btnAccessibility = Button(this).apply {
-            text = "2. Altyazı Okuma Servisini Aç / Kapat"
+        val btnStop = Button(this).apply {
+            text = "Durdur"
             setOnClickListener {
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                stopService(Intent(this@MainActivity, SubtitleService::class.java))
+                statusText.text = "Durum: Durduruldu."
             }
         }
 
@@ -172,24 +180,44 @@ class MainActivity : AppCompatActivity() {
         layout.addView(seekAlpha)
         layout.addView(lblColor)
         layout.addView(spColor)
-        layout.addView(btnOverlay)
-        layout.addView(btnAccessibility)
+        layout.addView(btnStart)
+        layout.addView(btnStop)
         scroll.addView(layout)
         setContentView(scroll)
     }
 
-    override fun onResume() {
-        super.onResume()
-        val active = isAccessibilityEnabled()
-        statusText.text = if (active) {
-            "Durum: AKTİF! Sadece videodaki yazılar okunup çevrilecek."
-        } else {
-            "Durum: Kapalı. Başlatmak için 1 ve 2 numaralı izinleri açın."
+    private fun startCaptureFlow() {
+        if (!Settings.canDrawOverlays(this)) {
+            startActivityForResult(
+                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")),
+                REQ_OVERLAY
+            )
+            return
+        }
+        startActivityForResult(projectionManager.createScreenCaptureIntent(), REQ_PROJECTION)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_OVERLAY && Settings.canDrawOverlays(this)) {
+            startActivityForResult(projectionManager.createScreenCaptureIntent(), REQ_PROJECTION)
+        } else if (requestCode == REQ_PROJECTION && resultCode == Activity.RESULT_OK && data != null) {
+            val serviceIntent = Intent(this, SubtitleService::class.java).apply {
+                putExtra("RESULT_CODE", resultCode)
+                putExtra("DATA", data)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(serviceIntent)
+            } else {
+                startService(serviceIntent)
+            }
+            statusText.text = "Durum: AKTİF! Şimdi videoyu açabilirsiniz."
+            moveTaskToBack(true)
         }
     }
 
     private fun downloadModel(src: String, tgt: String) {
-        statusText.text = "Durum: Seçilen dil paketi indiriliyor..."
+        statusText.text = "Durum: Dil paketi indiriliyor..."
         val options = TranslatorOptions.Builder().setSourceLanguage(src).setTargetLanguage(tgt).build()
         val translator = Translation.getClient(options)
         translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
@@ -201,16 +229,5 @@ class MainActivity : AppCompatActivity() {
                 statusText.text = "Durum: Dil paketi indirilemedi (İnterneti kontrol edin)."
                 translator.close()
             }
-    }
-
-    private fun isAccessibilityEnabled(): Boolean {
-        val expected = "$packageName/${SubtitleService::class.java.canonicalName}"
-        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
-        val splitter = TextUtils.SimpleStringSplitter(':')
-        splitter.setString(enabled)
-        while (splitter.hasNext()) {
-            if (splitter.next().equals(expected, ignoreCase = true)) return true
-        }
-        return false
     }
 }
