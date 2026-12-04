@@ -243,7 +243,6 @@ class SubtitleService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
-        // 1. HEDEF ALTYAZI OKUMA ÇERÇEVESİ (Sarı ince kenarlık - sadece içindeki yazıyı okur)
         val screenW = resources.displayMetrics.widthPixels
         val screenH = resources.displayMetrics.heightPixels
 
@@ -263,7 +262,6 @@ class SubtitleService : Service() {
         }
         scanBox.addView(hintLabel)
 
-        // Sağ alt köşeden boyutlandırma tutamacı
         val resizeHandle = TextView(this).apply {
             text = "◢"
             textSize = 16f
@@ -289,7 +287,6 @@ class SubtitleService : Service() {
             y = (screenH * 0.62).toInt()
         }
 
-        // Çerçeveyi sürükleme
         scanBox.setOnTouchListener(object : View.OnTouchListener {
             private var initX = 0
             private var initY = 0
@@ -316,7 +313,6 @@ class SubtitleService : Service() {
             }
         })
 
-        // Çerçeveyi büyütüp küçültme
         resizeHandle.setOnTouchListener(object : View.OnTouchListener {
             private var initW = 0
             private var initH = 0
@@ -345,7 +341,6 @@ class SubtitleService : Service() {
 
         windowManager.addView(scanBox, scanParams)
 
-        // 2. ÇEVİRİ SONUÇ KUTUSU + DURAKLATMA DÜĞMESİ
         subtitleContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -420,22 +415,18 @@ class SubtitleService : Service() {
 
     private fun filterBySelectedScript(raw: String): String {
         return when (currentSrc) {
-            // Korece seçiliyse sadece Hangul karakterlerini al, alttaki İngilizce/Çince yazıları karıştırma
             TranslateLanguage.KOREAN -> raw.filter { ch ->
                 ch in '\uAC00'..'\uD7AF' || ch in '\u1100'..'\u11FF' || ch in '\u3130'..'\u318F' || ch == ' ' || ch == '?' || ch == '!' || ch == '.'
             }.replace(Regex("\\s+"), " ").trim()
 
-            // Japonca seçiliyse Hiragana, Katakana ve Kanji al
             TranslateLanguage.JAPANESE -> raw.filter { ch ->
                 ch in '\u3040'..'\u30FF' || ch in '\u4E00'..'\u9FFF' || ch == ' ' || ch == '。' || ch == '、'
             }.replace(Regex("\\s+"), " ").trim()
 
-            // Çince seçiliyse CJK karakterlerini al
             TranslateLanguage.CHINESE -> raw.filter { ch ->
                 ch in '\u4E00'..'\u9FFF' || ch == ' ' || ch == '。' || ch == '，'
             }.replace(Regex("\\s+"), " ").trim()
 
-            // İngilizce/Avrupa dilleri seçiliyse sadece Latin harflerini al, üstteki Korece/Çinceyi karıştırma
             else -> raw.filter { ch ->
                 ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch in " .,?!'\"-:;äöüßéèêàâçñ"
             }.replace(Regex("\\s+"), " ").trim()
@@ -471,7 +462,6 @@ class SubtitleService : Service() {
             val imgH = image.height
             image.close()
 
-            // YALNIZCA SARI OKUMA ÇERÇEVESİNİN İÇİNİ KES (Menü ve kanal adları tamamen dışarıda kalır)
             val loc = IntArray(2)
             scanBox.getLocationOnScreen(loc)
             val cropX = loc[0].coerceIn(0, (imgW - 20).coerceAtLeast(0))
@@ -498,4 +488,50 @@ class SubtitleService : Service() {
                         )
                     ) 2 else 3
 
-                    if (filtered.length >= minLen && !i
+                    if (filtered.length >= minLen && !isNoise) {
+                        emptyCount = 0
+                        translateAndShow(filtered)
+                    } else {
+                        emptyCount++
+                        if (emptyCount >= 2) {
+                            subtitleView.visibility = View.INVISIBLE
+                            lastText = ""
+                        }
+                    }
+                }
+                .addOnCompleteListener {
+                    cropped.recycle()
+                    isProcessing = false
+                }
+        } catch (e: Exception) {
+            try { image.close() } catch (_: Exception) {}
+            isProcessing = false
+        }
+    }
+
+    private fun translateAndShow(sourceText: String) {
+        if (sourceText == lastText) return
+        lastText = sourceText
+        translator?.translate(sourceText)
+            ?.addOnSuccessListener { translated ->
+                subtitleView.text = translated
+                subtitleView.visibility = View.VISIBLE
+            }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        handler.removeCallbacks(scanLoop)
+        virtualDisplay?.release()
+        imageReader?.close()
+        mediaProjection?.stop()
+        if (::subtitleContainer.isInitialized) {
+            try { windowManager.removeView(subtitleContainer) } catch (_: Exception) {}
+        }
+        if (::scanBox.isInitialized) {
+            try { windowManager.removeView(scanBox) } catch (_: Exception) {}
+        }
+        translator?.close()
+        textRecognizer?.close()
+    }
+}
