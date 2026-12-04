@@ -1,21 +1,19 @@
 package com.ali.canliceviri
 
-import android.Manifest
-import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
-import android.media.projection.MediaProjectionManager
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.TextUtils
+import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.ActivityCompat
-import androidx.core.content.ContextCompat
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
@@ -23,92 +21,121 @@ import com.google.mlkit.nl.translate.TranslatorOptions
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var projectionManager: MediaProjectionManager
     private lateinit var statusText: TextView
-    private val REQ_AUDIO = 101
-    private val REQ_OVERLAY = 102
-    private val REQ_PROJECTION = 103
+    private val languages = listOf(
+        "Türkçe" to TranslateLanguage.TURKISH,
+        "İngilizce" to TranslateLanguage.ENGLISH,
+        "Almanca" to TranslateLanguage.GERMAN,
+        "Arapça" to TranslateLanguage.ARABIC,
+        "Rusça" to TranslateLanguage.RUSSIAN,
+        "İspanyolca" to TranslateLanguage.SPANISH,
+        "Fransızca" to TranslateLanguage.FRENCH
+    )
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        val prefs = getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE)
+
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(50, 80, 50, 50)
+            setPadding(50, 70, 50, 50)
         }
 
         statusText = TextView(this).apply {
-            text = "Durum: Türkçe çeviri paketi kontrol ediliyor..."
+            text = "Durum: Dil paketi hazırlanıyor..."
             textSize = 16f
-            setPadding(0, 0, 0, 40)
+            setPadding(0, 0, 0, 30)
         }
 
-        val btnStart = Button(this).apply {
-            text = "Canlı Alt Yazıyı Başlat"
-            setOnClickListener { checkPermissionsAndStart() }
+        val lblSource = TextView(this).apply { text = "Kaynak Dil (Videodaki Altyazı):" }
+        val spSource = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, languages.map { it.first })
+            setSelection(languages.indexOfFirst { it.second == prefs.getString("src", TranslateLanguage.ENGLISH) }.coerceAtLeast(0))
         }
 
-        val btnStop = Button(this).apply {
-            text = "Durdur"
+        val lblTarget = TextView(this).apply {
+            text = "Hedef Dil (Çevrilecek Dil):"
+            setPadding(0, 20, 0, 0)
+        }
+        val spTarget = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, languages.map { it.first })
+            setSelection(languages.indexOfFirst { it.second == prefs.getString("tgt", TranslateLanguage.TURKISH) }.coerceAtLeast(0))
+        }
+
+        val onLangChanged = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                val srcCode = languages[spSource.selectedItemPosition].second
+                val tgtCode = languages[spTarget.selectedItemPosition].second
+                prefs.edit().putString("src", srcCode).putString("tgt", tgtCode).apply()
+                downloadModel(srcCode, tgtCode)
+            }
+            override fun onNothingSelected(p: AdapterView<*>?) {}
+        }
+        spSource.onItemSelectedListener = onLangChanged
+        spTarget.onItemSelectedListener = onLangChanged
+
+        val btnOverlay = Button(this).apply {
+            text = "1. Üstte Gösterme İzni Ver"
             setOnClickListener {
-                stopService(Intent(this@MainActivity, SubtitleService::class.java))
-                statusText.text = "Durum: Durduruldu"
+                if (!Settings.canDrawOverlays(this@MainActivity)) {
+                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+                } else {
+                    statusText.text = "Durum: Üstte gösterme izni zaten açık!"
+                }
+            }
+        }
+
+        val btnAccessibility = Button(this).apply {
+            text = "2. Altyazı Okuma Servisini Aç / Kapat"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             }
         }
 
         layout.addView(statusText)
-        layout.addView(btnStart)
-        layout.addView(btnStop)
+        layout.addView(lblSource)
+        layout.addView(spSource)
+        layout.addView(lblTarget)
+        layout.addView(spTarget)
+        layout.addView(btnOverlay)
+        layout.addView(btnAccessibility)
         setContentView(layout)
-
-        projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        prepareTranslationModel()
     }
 
-    private fun prepareTranslationModel() {
-        val options = TranslatorOptions.Builder()
-            .setSourceLanguage(TranslateLanguage.ENGLISH)
-            .setTargetLanguage(TranslateLanguage.TURKISH)
-            .build()
-        val translator = Translation.getClient(options)
-        val conditions = DownloadConditions.Builder().build()
+    override fun onResume() {
+        super.onResume()
+        val active = isAccessibilityEnabled()
+        statusText.text = if (active) {
+            "Durum: AKTİF! Videoyu açtığınızda altyazılar otomatik çevrilecek."
+        } else {
+            "Durum: Kapalı. Başlatmak için 1 ve 2 numaralı izinleri açın."
+        }
+    }
 
-        translator.downloadModelIfNeeded(conditions)
+    private fun downloadModel(src: String, tgt: String) {
+        statusText.text = "Durum: Seçilen dil paketi indiriliyor..."
+        val options = TranslatorOptions.Builder().setSourceLanguage(src).setTargetLanguage(tgt).build()
+        val translator = Translation.getClient(options)
+        translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
             .addOnSuccessListener {
-                statusText.text = "Durum: Çevrimdışı Türkçe paketi hazır!"
+                statusText.text = "Durum: Dil paketi hazır!"
+                translator.close()
             }
             .addOnFailureListener {
-                statusText.text = "Durum: Dil paketi indirilemedi, interneti kontrol edin."
+                statusText.text = "Durum: Dil paketi indirilemedi (İnterneti kontrol edin)."
+                translator.close()
             }
     }
 
-    private fun checkPermissionsAndStart() {
-        if (!Settings.canDrawOverlays(this)) {
-            val intent = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-            startActivityForResult(intent, REQ_OVERLAY)
-            return
+    private fun isAccessibilityEnabled(): Boolean {
+        val expected = "$packageName/${SubtitleService::class.java.canonicalName}"
+        val enabled = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+        val splitter = TextUtils.SimpleStringSplitter(':')
+        splitter.setString(enabled)
+        while (splitter.hasNext()) {
+            if (splitter.next().equals(expected, ignoreCase = true)) return true
         }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), REQ_AUDIO)
-            return
-        }
-        startActivityForResult(projectionManager.createScreenCaptureIntent(), REQ_PROJECTION)
-    }
-
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_PROJECTION && resultCode == Activity.RESULT_OK && data != null) {
-            val serviceIntent = Intent(this, SubtitleService::class.java).apply {
-                putExtra("RESULT_CODE", resultCode)
-                putExtra("DATA", data)
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(serviceIntent)
-            } else {
-                startService(serviceIntent)
-            }
-            statusText.text = "Durum: Aktif! Şimdi videoyu açabilirsiniz."
-            moveTaskToBack(true)
-        }
+        return false
     }
 }
