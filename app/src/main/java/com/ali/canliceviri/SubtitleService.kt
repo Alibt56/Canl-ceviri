@@ -14,7 +14,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
@@ -35,11 +34,13 @@ class SubtitleService : AccessibilityService() {
     private var currentTgt = ""
     private var lastText = ""
     private var isScanning = false
+    private var emptyCount = 0
 
     private val ocrLoop = object : Runnable {
         override fun run() {
+            applySavedStyle()
             captureAndReadScreen()
-            handler.postDelayed(this, 1200)
+            handler.postDelayed(this, 1000)
         }
     }
 
@@ -50,6 +51,19 @@ class SubtitleService : AccessibilityService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             handler.post(ocrLoop)
         }
+    }
+
+    private fun applySavedStyle() {
+        if (!::subtitleView.isInitialized) return
+        val prefs = getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE)
+        val size = prefs.getInt("text_size", 18).toFloat()
+        val color = prefs.getInt("text_color", Color.WHITE)
+        val alphaPercent = prefs.getInt("bg_alpha", 80)
+        val alphaByte = ((alphaPercent / 100.0) * 255).toInt().coerceIn(0, 255)
+
+        subtitleView.textSize = size
+        subtitleView.setTextColor(color)
+        subtitleView.setBackgroundColor(Color.argb(alphaByte, 0, 0, 0))
     }
 
     private fun refreshTranslator() {
@@ -72,12 +86,12 @@ class SubtitleService : AccessibilityService() {
     private fun setupFloatingWindow() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         subtitleView = TextView(this).apply {
-            text = "Altyazı bekleniyor... (Sürükleyerek taşıyabilirsiniz)"
-            textSize = 18f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(Color.parseColor("#D9000000"))
-            setPadding(32, 20, 32, 20)
+            text = "Altyazı bekleniyor... (Sürükleyerek taşıyın)"
+            gravity = Gravity.CENTER
+            setPadding(32, 18, 32, 18)
+            setShadowLayer(4f, 2f, 2f, Color.BLACK)
         }
+        applySavedStyle()
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -113,77 +127,77 @@ class SubtitleService : AccessibilityService() {
         windowManager.addView(subtitleView, params)
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val candidates = mutableListOf<String>()
-        windows.forEach { window ->
-            collectSubtitleNodes(window.root, candidates)
-        }
-        if (candidates.isEmpty()) {
-            collectSubtitleNodes(rootInActiveWindow, candidates)
-        }
-
-        val candidate = candidates.maxByOrNull { it.length } ?: return
-        translateAndShow(candidate)
-    }
-
-    private fun collectSubtitleNodes(node: AccessibilityNodeInfo?, out: MutableList<String>) {
-        if (node == null) return
-        val raw = node.text?.toString()?.trim()
-            ?: node.contentDescription?.toString()?.trim()
-
-        if (!raw.isNullOrEmpty() &&
-            raw != subtitleView.text.toString() &&
-            !raw.contains("Altyazı bekleniyor") &&
-            raw.length in 4..250 &&
-            raw.contains(" ")
-        ) {
-            out.add(raw)
-        }
-        for (i in 0 until node.childCount) {
-            collectSubtitleNodes(node.getChild(i), out)
-        }
-    }
+    // Arayüzdeki "Video Oynatıcı" gibi buton etiketlerini okumaması için boş bırakıldı
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
 
     private fun captureAndReadScreen() {
         if (isScanning || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         isScanning = true
 
-        takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
-            override fun onSuccess(screenshot: ScreenshotResult) {
-                val hwBitmap = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
-                screenshot.hardwareBuffer.close()
-                if (hwBitmap == null) {
-                    isScanning = false
-                    return
-                }
-                val softBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
-                hwBitmap.recycle()
+        // Kendi kutumuzdaki yazıyı tekrar okumamak için tarama anında gizle
+        val wasVisible = subtitleView.visibility == View.VISIBLE
+        if (wasVisible) subtitleView.visibility = View.INVISIBLE
 
-                val h = softBitmap.height
-                val w = softBitmap.width
-                val cropTop = (h * 0.62).toInt()
-                val cropHeight = (h * 0.28).toInt()
-                val cropped = Bitmap.createBitmap(softBitmap, 0, cropTop, w, cropHeight)
-                softBitmap.recycle()
+        handler.postDelayed({
+            takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                override fun onSuccess(screenshot: ScreenshotResult) {
+                    if (wasVisible) subtitleView.visibility = View.VISIBLE
 
-                val image = InputImage.fromBitmap(cropped, 0)
-                textRecognizer.process(image)
-                    .addOnSuccessListener { visionText ->
-                        val detected = visionText.text.replace("\n", " ").trim()
-                        if (detected.length >= 4 && detected.contains(" ")) {
-                            translateAndShow(detected)
-                        }
-                    }
-                    .addOnCompleteListener {
-                        cropped.recycle()
+                    val hwBitmap = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
+                    screenshot.hardwareBuffer.close()
+                    if (hwBitmap == null) {
                         isScanning = false
+                        return
                     }
-            }
+                    val softBitmap = hwBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                    hwBitmap.recycle()
 
-            override fun onFailure(errorCode: Int) {
-                isScanning = false
-            }
-        })
+                    val h = softBitmap.height
+                    val w = softBitmap.width
+                    val cropTop = (h * 0.58).toInt()
+                    val cropHeight = (h * 0.34).toInt()
+                    val cropped = Bitmap.createBitmap(softBitmap, 0, cropTop, w, cropHeight)
+                    softBitmap.recycle()
+
+                    val image = InputImage.fromBitmap(cropped, 0)
+                    textRecognizer.process(image)
+                        .addOnSuccessListener { visionText ->
+                            val detected = visionText.text
+                                .replace("\n", " ")
+                                .replace(Regex("\\s+"), " ")
+                                .trim()
+
+                            // Arayüz gürültülerini ele, sadece gerçek cümleleri al
+                            val lower = detected.lowercase()
+                            val isUiNoise = lower.contains("video oynat") ||
+                                    lower.contains("altyazı bekleniyor") ||
+                                    lower.contains("reklamı atla") ||
+                                    lower.contains("skip ad")
+
+                            if (detected.length >= 4 && detected.contains(" ") && !isUiNoise) {
+                                emptyCount = 0
+                                subtitleView.visibility = View.VISIBLE
+                                translateAndShow(detected)
+                            } else {
+                                emptyCount++
+                                if (emptyCount >= 2) {
+                                    subtitleView.visibility = View.INVISIBLE
+                                    lastText = ""
+                                }
+                            }
+                        }
+                        .addOnCompleteListener {
+                            cropped.recycle()
+                            isScanning = false
+                        }
+                }
+
+                override fun onFailure(errorCode: Int) {
+                    if (wasVisible) subtitleView.visibility = View.VISIBLE
+                    isScanning = false
+                }
+            })
+        }, 40)
     }
 
     private fun translateAndShow(sourceText: String) {
@@ -193,6 +207,7 @@ class SubtitleService : AccessibilityService() {
         translator?.translate(sourceText)
             ?.addOnSuccessListener { translated ->
                 subtitleView.text = translated
+                subtitleView.visibility = View.VISIBLE
             }
     }
 
