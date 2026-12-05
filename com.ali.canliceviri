@@ -106,10 +106,30 @@ class MainActivity : AppCompatActivity() {
         spSource.onItemSelectedListener = onLangChanged
         spTarget.onItemSelectedListener = onLangChanged
 
+        // Çeviri / Tarama Hızı Ayarı (200 ms - 2000 ms)
+        val savedSpeedMs = prefs.getInt("scan_speed_ms", 400)
+        val lblSpeed = TextView(this).apply {
+            text = "Çeviri Hızı: Her %.1f saniyede bir".format(savedSpeedMs / 1000.0)
+            setPadding(0, 24, 0, 0)
+        }
+        val seekSpeed = SeekBar(this).apply {
+            max = 18 // 0.2 sn (200ms) ile 2.0 sn (2000ms) arası
+            progress = ((savedSpeedMs - 200) / 100).coerceIn(0, 18)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    val ms = 200 + (p * 100)
+                    lblSpeed.text = "Çeviri Hızı: Her %.1f saniyede bir".format(ms / 1000.0)
+                    prefs.edit().putInt("scan_speed_ms", ms).apply()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+
         val savedSize = prefs.getInt("text_size", 18)
         val lblSize = TextView(this).apply {
             text = "Yazı Boyutu: $savedSize"
-            setPadding(0, 24, 0, 0)
+            setPadding(0, 20, 0, 0)
         }
         val seekSize = SeekBar(this).apply {
             max = 18
@@ -125,7 +145,7 @@ class MainActivity : AppCompatActivity() {
             })
         }
 
-        val savedAlpha = prefs.getInt("bg_alpha", 80)
+        val savedAlpha = prefs.getInt("bg_alpha", 85)
         val lblAlpha = TextView(this).apply {
             text = "Arka Plan Koyuluğu (Saydamlık): %$savedAlpha"
             setPadding(0, 20, 0, 0)
@@ -177,6 +197,8 @@ class MainActivity : AppCompatActivity() {
         layout.addView(spSource)
         layout.addView(lblTarget)
         layout.addView(spTarget)
+        layout.addView(lblSpeed)
+        layout.addView(seekSpeed)
         layout.addView(lblSize)
         layout.addView(seekSize)
         layout.addView(lblAlpha)
@@ -214,7 +236,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 startService(serviceIntent)
             }
-            statusText.text = "Durum: AKTİF! Çerçeveyi videodaki altyazının üzerine sürükleyin."
+            statusText.text = "Durum: AKTİF! Sarı çerçeveyi ayarlayıp ▶ basın."
             moveTaskToBack(true)
         }
     }
