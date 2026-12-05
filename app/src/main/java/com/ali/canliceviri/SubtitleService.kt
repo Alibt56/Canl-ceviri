@@ -63,7 +63,7 @@ class SubtitleService : Service() {
     private var currentTgt = ""
     private var lastText = ""
     private var isProcessing = false
-    private var isPaused = false
+    private var isPaused = true
     private var isModelReady = false
     private var emptyCount = 0
 
@@ -72,9 +72,11 @@ class SubtitleService : Service() {
             applySavedStyle()
             refreshEnginesIfNeeded()
             if (!isPaused) {
-                captureCleanFrame()
+                processLatestFrame()
             }
-            handler.postDelayed(this, 300)
+            val prefs = getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE)
+            val delayMs = prefs.getInt("scan_speed_ms", 400).toLong().coerceIn(200L, 2000L)
+            handler.postDelayed(this, delayMs)
         }
     }
 
@@ -129,8 +131,8 @@ class SubtitleService : Service() {
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
         val notification: Notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Canlı Çeviri Aktif")
-            .setContentText("Altyazılar anlık çevriliyor")
+            .setContentTitle("Canlı Çeviri Hazır")
+            .setContentText("Sarı çerçeveyi ayarlayıp ▶ tuşuna basın")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .build()
 
@@ -143,7 +145,6 @@ class SubtitleService : Service() {
 
     private fun setupVirtualDisplayOnce() {
         val metrics = resources.displayMetrics
-        // Dikey ve yatay geçişlerde çökmemesi için ekranın mevcut boyutunu kullan, yeniden yaratma
         val w = metrics.widthPixels.coerceAtLeast(1)
         val h = metrics.heightPixels.coerceAtLeast(1)
         val density = metrics.densityDpi
@@ -210,7 +211,7 @@ class SubtitleService : Service() {
                 .addOnSuccessListener {
                     isModelReady = true
                     if (::subtitleView.isInitialized) {
-                        subtitleView.text = "Hazır! Çerçeveyi altyazıya getirin"
+                        subtitleView.text = "Sarı çerçeveyi ayarlayın ve başlatmak için ▶ basın"
                     }
                 }
                 .addOnFailureListener {
@@ -234,17 +235,26 @@ class SubtitleService : Service() {
 
         scanBox = FrameLayout(this).apply {
             background = GradientDrawable().apply {
-                setColor(Color.TRANSPARENT)
-                setStroke(3, Color.argb(170, 255, 235, 59))
+                setColor(Color.argb(25, 255, 235, 59))
+                setStroke(4, Color.argb(220, 255, 235, 59))
                 cornerRadius = 10f
             }
+            visibility = View.VISIBLE
         }
+
+        val hintText = TextView(this).apply {
+            text = "Altyazı Alanı (Sürükle / Boyutlandır)"
+            textSize = 11f
+            setTextColor(Color.YELLOW)
+            setPadding(12, 4, 12, 4)
+        }
+        scanBox.addView(hintText)
 
         val resizeHandle = TextView(this).apply {
             text = "◢"
-            textSize = 16f
+            textSize = 18f
             setTextColor(Color.YELLOW)
-            setPadding(18, 10, 12, 6)
+            setPadding(20, 12, 12, 6)
         }
         scanBox.addView(
             resizeHandle,
@@ -330,28 +340,31 @@ class SubtitleService : Service() {
         }
 
         subtitleView = TextView(this).apply {
-            text = "Çerçeveyi videodaki altyazıya getirin"
+            text = "Sarı çerçeveyi ayarlayın ve başlatmak için ▶ basın"
             gravity = Gravity.CENTER
             setShadowLayer(4f, 2f, 2f, Color.BLACK)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
         pauseBtn = TextView(this).apply {
-            text = "⏸"
-            textSize = 20f
+            text = "▶"
+            textSize = 22f
             setTextColor(Color.YELLOW)
-            setPadding(20, 8, 12, 8)
+            setPadding(22, 8, 14, 8)
             setOnClickListener {
                 isPaused = !isPaused
                 if (isPaused) {
+                    // Durduruldu: Sarı çerçeve ayar yapabilmek için görünür olur
                     text = "▶"
-                    scanBox.visibility = View.INVISIBLE
-                    subtitleView.text = "Duraklatıldı (Devam için ▶ basın)"
+                    scanBox.visibility = View.VISIBLE
+                    subtitleView.text = "Duraklatıldı — Sarı çerçeveyi ayarlayıp ▶ basın"
                     subtitleView.visibility = View.VISIBLE
                 } else {
+                    // Başlatıldı: Sarı çerçeve gizlenir, hiç yanıp sönmez, arka planda çeviri başlar
                     text = "⏸"
-                    scanBox.visibility = View.VISIBLE
+                    scanBox.visibility = View.INVISIBLE
                     lastText = ""
+                    subtitleView.text = "Çeviri aktif..."
                 }
             }
         }
@@ -414,38 +427,18 @@ class SubtitleService : Service() {
         }
     }
 
-    private fun captureCleanFrame() {
-        if (isProcessing || !isModelReady) return
-        isProcessing = true
-
-        // Sarı çerçevenin çizgileri OCR'ı bozmasın diye okuma anında gizle
-        scanBox.visibility = View.INVISIBLE
-
-        handler.postDelayed({
-            processLatestFrame()
-        }, 25)
-    }
-
     private fun processLatestFrame() {
-        val reader = imageReader
-        val recognizer = textRecognizer
-        if (reader == null || recognizer == null) {
-            if (!isPaused) scanBox.visibility = View.VISIBLE
-            isProcessing = false
-            return
-        }
+        if (isProcessing || !isModelReady) return
+        val reader = imageReader ?: return
+        val recognizer = textRecognizer ?: return
 
         val image = try {
             reader.acquireLatestImage()
         } catch (e: Exception) {
             null
-        }
+        } ?: return
 
-        if (image == null) {
-            if (!isPaused) scanBox.visibility = View.VISIBLE
-            isProcessing = false
-            return
-        }
+        isProcessing = true
 
         try {
             val plane = image.planes[0]
@@ -464,25 +457,19 @@ class SubtitleService : Service() {
             val imgH = image.height
             image.close()
 
-            if (!isPaused) scanBox.visibility = View.VISIBLE
-
-            // Ekran döndüyse (yatay/dikey) koordinatları görüntü boyutuna oranla
             val screenW = resources.displayMetrics.widthPixels.toFloat().coerceAtLeast(1f)
             val screenH = resources.displayMetrics.heightPixels.toFloat().coerceAtLeast(1f)
             val scaleX = imgW.toFloat() / screenW
             val scaleY = imgH.toFloat() / screenH
 
-            val loc = IntArray(2)
-            scanBox.getLocationOnScreen(loc)
+            // Sarı çerçeve gizliyken (INVISIBLE) bile scanParams.x/y koordinatları geçerlidir
+            val padX = (scanParams.width * 0.06f).toInt()
+            val padY = (scanParams.height * 0.12f).toInt()
 
-            // Çerçeve kenarına yakın yazıları kesmemek için %12 tampon pay ekle
-            val padX = (scanBox.width * 0.06f).toInt()
-            val padY = (scanBox.height * 0.12f).toInt()
-
-            val cropX = ((loc[0] - padX) * scaleX).toInt().coerceIn(0, (imgW - 20).coerceAtLeast(0))
-            val cropY = ((loc[1] - padY) * scaleY).toInt().coerceIn(0, (imgH - 20).coerceAtLeast(0))
-            val cropW = ((scanBox.width + padX * 2) * scaleX).toInt().coerceIn(20, (imgW - cropX).coerceAtLeast(20))
-            val cropH = ((scanBox.height + padY * 2) * scaleY).toInt().coerceIn(20, (imgH - cropY).coerceAtLeast(20))
+            val cropX = ((scanParams.x - padX) * scaleX).toInt().coerceIn(0, (imgW - 20).coerceAtLeast(0))
+            val cropY = ((scanParams.y - padY) * scaleY).toInt().coerceIn(0, (imgH - 20).coerceAtLeast(0))
+            val cropW = ((scanParams.width + padX * 2) * scaleX).toInt().coerceIn(20, (imgW - cropX).coerceAtLeast(20))
+            val cropH = ((scanParams.height + padY * 2) * scaleY).toInt().coerceIn(20, (imgH - cropY).coerceAtLeast(20))
 
             val cropped = Bitmap.createBitmap(rawBitmap, cropX, cropY, cropW, cropH)
             rawBitmap.recycle()
@@ -517,7 +504,6 @@ class SubtitleService : Service() {
                 }
         } catch (e: Exception) {
             try { image.close() } catch (_: Exception) {}
-            if (!isPaused) scanBox.visibility = View.VISIBLE
             isProcessing = false
         }
     }
