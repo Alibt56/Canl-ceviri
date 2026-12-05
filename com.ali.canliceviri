@@ -2,6 +2,9 @@ package com.ali.canliceviri
 
 import android.Manifest
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -36,7 +39,6 @@ import com.android.billingclient.api.Purchase
 import com.android.billingclient.api.PurchasesUpdatedListener
 import com.android.billingclient.api.QueryProductDetailsParams
 import com.android.billingclient.api.QueryPurchasesParams
-import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
@@ -116,7 +118,7 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
         val switchTheme = Switch(this).apply {
             text = "Karanlık Mod (Gece Teması)"
             isChecked = isDark
-            setPadding(0, 0, 0, 20)
+            setPadding(0, 0, 0, 16)
             setOnCheckedChangeListener { _, checked ->
                 prefs.edit().putBoolean("dark_mode", checked).apply()
                 AppCompatDelegate.setDefaultNightMode(
@@ -144,9 +146,9 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
         }
 
         proStatusText = TextView(this).apply {
-            text = if (isProUnlocked()) "Üyelik: PRO Aktif" else "Üyelik: Ücretsiz Sürüm"
+            text = if (isProUnlocked()) "Üyelik: PRO Aktif (Tüm Özellikler Açık)" else "Üyelik: Ücretsiz Sürüm"
             textSize = 14f
-            setPadding(0, 16, 0, 16)
+            setPadding(0, 16, 0, 12)
         }
 
         val lblTarget = TextView(this).apply { text = "Çevrilecek Dil (Hedef Dil):" }
@@ -165,18 +167,43 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
                 override fun onNothingSelected(p: AdapterView<*>?) {}
             }
         }
-        val savedSpeedMs = prefs.getInt("scan_speed_ms", 400)
+        // YENİ PRO ÖZELLİK 4: Çift Dil Modu (Orijinal + Çeviri Alt Alta)
+        val switchBilingual = Switch(this).apply {
+            text = "Çift Dil Modu (Orijinal + Çeviri) [PRO]"
+            isChecked = isProUnlocked() && prefs.getBoolean("bilingual_mode", false)
+            setPadding(0, 20, 0, 8)
+            setOnCheckedChangeListener { _, checked ->
+                if (checked && !isProUnlocked()) {
+                    isChecked = false
+                    promptProPurchase("Çift dil öğrenme modu PRO özelliğidir.")
+                    return@setOnCheckedChangeListener
+                }
+                prefs.edit().putBoolean("bilingual_mode", checked).apply()
+            }
+        }
+
+        // YENİ PRO ÖZELLİK 5: Turbo Çeviri Hızı (0.2s - 0.3s PRO kilidi)
+        val defaultSpeed = if (isProUnlocked()) 300 else 500
+        val savedSpeedMs = prefs.getInt("scan_speed_ms", defaultSpeed).coerceAtLeast(if (isProUnlocked()) 200 else 500)
         val lblSpeed = TextView(this).apply {
-            text = "Çeviri Hızı (Ücretsiz): Her %.1f saniyede bir".format(savedSpeedMs / 1000.0)
-            setPadding(0, 20, 0, 0)
+            text = "Çeviri Hızı: Her %.1f saniyede bir (0.2s-0.3s Turbo PRO)".format(savedSpeedMs / 1000.0)
+            setPadding(0, 16, 0, 0)
         }
         val seekSpeed = SeekBar(this).apply {
-            max = 18
+            max = 18 // 200ms - 2000ms
             progress = ((savedSpeedMs - 200) / 100).coerceIn(0, 18)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (!fromUser) return
                     val ms = 200 + (p * 100)
-                    lblSpeed.text = "Çeviri Hızı (Ücretsiz): Her %.1f saniyede bir".format(ms / 1000.0)
+                    if (ms < 500 && !isProUnlocked()) {
+                        progress = 3 // 500ms sınırına çek
+                        prefs.edit().putInt("scan_speed_ms", 500).apply()
+                        lblSpeed.text = "Çeviri Hızı: Her 0.5 saniyede bir"
+                        promptProPurchase("0.2s - 0.4s Turbo Hız PRO özelliğidir.")
+                        return
+                    }
+                    lblSpeed.text = "Çeviri Hızı: Her %.1f saniyede bir".format(ms / 1000.0)
                     prefs.edit().putInt("scan_speed_ms", ms).apply()
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -187,7 +214,7 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
         val savedSize = prefs.getInt("text_size", 18)
         val lblSize = TextView(this).apply {
             text = "Yazı Boyutu [PRO]: $savedSize"
-            setPadding(0, 20, 0, 0)
+            setPadding(0, 18, 0, 0)
         }
         val seekSize = SeekBar(this).apply {
             max = 18
@@ -212,7 +239,7 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
         val savedAlpha = prefs.getInt("bg_alpha", 85)
         val lblAlpha = TextView(this).apply {
             text = "Arka Plan Saydamlığı [PRO]: %$savedAlpha"
-            setPadding(0, 20, 0, 0)
+            setPadding(0, 18, 0, 0)
         }
         val seekAlpha = SeekBar(this).apply {
             max = 100
@@ -235,7 +262,7 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
 
         val lblColor = TextView(this).apply {
             text = "Altyazı Rengi [PRO]:"
-            setPadding(0, 20, 0, 0)
+            setPadding(0, 18, 0, 0)
         }
         val spColor = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, colors.map { it.first })
@@ -255,8 +282,20 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
             }
         }
 
+        // YENİ PRO ÖZELLİK 6: Çeviri Geçmişi ve Kopyalama
+        val btnHistory = Button(this).apply {
+            text = "Çeviri Geçmişi ve Kopyala [PRO]"
+            setOnClickListener {
+                if (!isProUnlocked()) {
+                    promptProPurchase("Çeviri geçmişi ve kopyalama PRO özelliğidir.")
+                } else {
+                    showHistoryDialog()
+                }
+            }
+        }
+
         btnUpgrade = Button(this).apply {
-            text = "PRO Sürüme Geç (Boyut, Renk ve Saydamlık)"
+            text = "PRO Sürüme Geç (6 Özel Özelliğin Kilidini Aç)"
             visibility = if (isProUnlocked()) View.GONE else View.VISIBLE
             setOnClickListener { launchPurchaseFlow() }
         }
@@ -288,6 +327,7 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
         layout.addView(proStatusText)
         layout.addView(lblTarget)
         layout.addView(spTarget)
+        layout.addView(switchBilingual)
         layout.addView(lblSpeed)
         layout.addView(seekSpeed)
         layout.addView(lblSize)
@@ -296,11 +336,37 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
         layout.addView(seekAlpha)
         layout.addView(lblColor)
         layout.addView(spColor)
+        layout.addView(btnHistory)
         layout.addView(btnUpgrade)
         layout.addView(btnStart)
         layout.addView(btnStop)
         scroll.addView(layout)
         setContentView(scroll)
+    }
+
+    private fun showHistoryDialog() {
+        val prefs = getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE)
+        val rawHistory = prefs.getString("history_list", "") ?: ""
+        val items = rawHistory.split("|||").filter { it.isNotBlank() }.reversed()
+
+        if (items.isEmpty()) {
+            Toast.makeText(this, "Henüz kaydedilmiş çeviri yok.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        AlertDialog.Builder(this)
+            .setTitle("Son Çeviriler (Kopyalamak için dokunun)")
+            .setItems(items.toTypedArray()) { _, which ->
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("SubLive Çeviri", items[which]))
+                Toast.makeText(this, "Panoya kopyalandı!", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Temizle") { _, _ ->
+                prefs.edit().remove("history_list").apply()
+                Toast.makeText(this, "Geçmiş temizlendi.", Toast.LENGTH_SHORT).show()
+            }
+            .setPositiveButton("Kapat", null)
+            .show()
     }
 
     private fun downloadAllLanguagePacks() {
@@ -309,7 +375,7 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
         val sources = autoSourceLanguages.filter { it != tgt }
 
         btnDownloadPacks.isEnabled = false
-        downloadStatusText.text = "Dil Paketleri İndiriliyor: 0 / ${sources.size} (İnternet açık kalsın)..."
+        downloadStatusText.text = "Dil Paketleri İndiriliyor: 0 / ${sources.size}..."
 
         var completed = 0
         var failed = 0
@@ -339,9 +405,9 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
             btnDownloadPacks.isEnabled = true
             if (completed > 0) {
                 getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE).edit().putBoolean("packs_ready", true).apply()
-                downloadStatusText.text = "Dil Paketleri: $completed dil paketi indirildi ve hazır! ✓"
+                downloadStatusText.text = "Dil Paketleri: $completed dil paketi hazır! ✓"
             } else {
-                downloadStatusText.text = "Dil Paketleri: İndirilemedi, internet bağlantınızı kontrol edin."
+                downloadStatusText.text = "Dil Paketleri: İndirilemedi, interneti kontrol edin."
             }
         }
     }
@@ -399,7 +465,7 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
     private fun launchPurchaseFlow() {
         val details = proProductDetails
         if (details == null) {
-            Toast.makeText(this, "Play Store ödeme bağlantısı hazır değil (Play Store sürümünde aktif olur).", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Play Store ödeme bağlantısı Play Store sürümünde aktif olur.", Toast.LENGTH_LONG).show()
             return
         }
         val productParams = BillingFlowParams.ProductDetailsParams.newBuilder().setProductDetails(details).build()
@@ -425,7 +491,7 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
     private fun unlockPro() {
         getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE).edit().putBoolean("is_pro", true).apply()
         runOnUiThread {
-            proStatusText.text = "Üyelik: PRO Aktif"
+            proStatusText.text = "Üyelik: PRO Aktif (Tüm Özellikler Açık)"
             btnUpgrade.visibility = View.GONE
             Toast.makeText(this, "PRO sürüm aktif edildi!", Toast.LENGTH_LONG).show()
         }
