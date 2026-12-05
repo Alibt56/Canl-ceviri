@@ -30,14 +30,15 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.nl.languageid.LanguageIdentification
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
@@ -55,22 +56,25 @@ class SubtitleService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
-    private var translator: Translator? = null
-    private var textRecognizer: TextRecognizer? = null
+
+    private val latinRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    private val koreanRecognizer = TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
+    private val japaneseRecognizer = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+    private val chineseRecognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+    private val languageIdentifier = LanguageIdentification.getClient()
+
+    private val translators = mutableMapOf<String, Translator>()
+    private val readyPairs = mutableSetOf<String>()
     private val handler = Handler(Looper.getMainLooper())
 
-    private var currentSrc = ""
-    private var currentTgt = ""
     private var lastText = ""
     private var isProcessing = false
     private var isPaused = true
-    private var isModelReady = false
     private var emptyCount = 0
 
     private val scanLoop = object : Runnable {
         override fun run() {
             applySavedStyle()
-            refreshEnginesIfNeeded()
             if (!isPaused) {
                 processLatestFrame()
             }
@@ -101,7 +105,6 @@ class SubtitleService : Service() {
             if (!::subtitleContainer.isInitialized) {
                 setupFloatingWindows()
             }
-            refreshEnginesIfNeeded()
 
             val manager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
             mediaProjection?.stop()
@@ -127,11 +130,11 @@ class SubtitleService : Service() {
     private fun startForegroundNotification() {
         val channelId = "canli_ceviri_kanal"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val channel = NotificationChannel(channelId, "Canlı Altyazı Çeviri", NotificationManager.IMPORTANCE_LOW)
+            val channel = NotificationChannel(channelId, "SubLive Altyazı", NotificationManager.IMPORTANCE_LOW)
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
         val notification: Notification = NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Canlı Çeviri Hazır")
+            .setContentTitle("SubLive Hazır")
             .setContentText("Sarı çerçeveyi ayarlayıp ▶ tuşuna basın")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .build()
@@ -168,58 +171,16 @@ class SubtitleService : Service() {
     private fun applySavedStyle() {
         if (!::subtitleView.isInitialized) return
         val prefs = getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE)
-        val size = prefs.getInt("text_size", 18).toFloat()
-        val color = prefs.getInt("text_color", Color.WHITE)
-        val alphaPercent = prefs.getInt("bg_alpha", 85)
+        val isPro = prefs.getBoolean("is_pro", false)
+
+        val size = if (isPro) prefs.getInt("text_size", 18).toFloat() else 18f
+        val color = if (isPro) prefs.getInt("text_color", Color.WHITE) else Color.WHITE
+        val alphaPercent = if (isPro) prefs.getInt("bg_alpha", 85) else 85
         val alphaByte = ((alphaPercent / 100.0) * 255).toInt().coerceIn(0, 255)
 
         subtitleView.textSize = size
         subtitleView.setTextColor(color)
         subtitleContainer.setBackgroundColor(Color.argb(alphaByte, 0, 0, 0))
-    }
-
-    private fun refreshEnginesIfNeeded() {
-        val prefs = getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE)
-        val src = prefs.getString("src", TranslateLanguage.ENGLISH) ?: TranslateLanguage.ENGLISH
-        val tgt = prefs.getString("tgt", TranslateLanguage.TURKISH) ?: TranslateLanguage.TURKISH
-
-        if (src != currentSrc || tgt != currentTgt || translator == null || textRecognizer == null) {
-            currentSrc = src
-            currentTgt = tgt
-            isModelReady = false
-            lastText = ""
-
-            textRecognizer?.close()
-            textRecognizer = when (src) {
-                TranslateLanguage.JAPANESE -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
-                TranslateLanguage.KOREAN -> TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
-                TranslateLanguage.CHINESE -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-                else -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-            }
-
-            translator?.close()
-            val options = TranslatorOptions.Builder().setSourceLanguage(src).setTargetLanguage(tgt).build()
-            val newTranslator = Translation.getClient(options)
-            translator = newTranslator
-
-            if (::subtitleView.isInitialized) {
-                subtitleView.text = "Dil paketi hazırlanıyor..."
-                subtitleView.visibility = View.VISIBLE
-            }
-
-            newTranslator.downloadModelIfNeeded(DownloadConditions.Builder().build())
-                .addOnSuccessListener {
-                    isModelReady = true
-                    if (::subtitleView.isInitialized) {
-                        subtitleView.text = "Sarı çerçeveyi ayarlayın ve başlatmak için ▶ basın"
-                    }
-                }
-                .addOnFailureListener {
-                    if (::subtitleView.isInitialized) {
-                        subtitleView.text = "Dil paketi indirilemedi (İnternet gerekli)"
-                    }
-                }
-        }
     }
         private fun setupFloatingWindows() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -354,17 +315,15 @@ class SubtitleService : Service() {
             setOnClickListener {
                 isPaused = !isPaused
                 if (isPaused) {
-                    // Durduruldu: Sarı çerçeve ayar yapabilmek için görünür olur
                     text = "▶"
                     scanBox.visibility = View.VISIBLE
                     subtitleView.text = "Duraklatıldı — Sarı çerçeveyi ayarlayıp ▶ basın"
                     subtitleView.visibility = View.VISIBLE
                 } else {
-                    // Başlatıldı: Sarı çerçeve gizlenir, hiç yanıp sönmez, arka planda çeviri başlar
                     text = "⏸"
                     scanBox.visibility = View.INVISIBLE
                     lastText = ""
-                    subtitleView.text = "Çeviri aktif..."
+                    subtitleView.text = "Otomatik dil algılama aktif..."
                 }
             }
         }
@@ -407,30 +366,9 @@ class SubtitleService : Service() {
         windowManager.addView(subtitleContainer, subParams)
     }
 
-    private fun filterBySelectedScript(raw: String): String {
-        return when (currentSrc) {
-            TranslateLanguage.KOREAN -> raw.filter { ch ->
-                ch in '\uAC00'..'\uD7AF' || ch in '\u1100'..'\u11FF' || ch in '\u3130'..'\u318F' || ch in " ?!.,"
-            }.replace(Regex("\\s+"), " ").trim()
-
-            TranslateLanguage.JAPANESE -> raw.filter { ch ->
-                ch in '\u3040'..'\u30FF' || ch in '\u4E00'..'\u9FFF' || ch in " 。、？！"
-            }.replace(Regex("\\s+"), " ").trim()
-
-            TranslateLanguage.CHINESE -> raw.filter { ch ->
-                ch in '\u4E00'..'\u9FFF' || ch in " 。，？！"
-            }.replace(Regex("\\s+"), " ").trim()
-
-            else -> raw.filter { ch ->
-                ch in 'A'..'Z' || ch in 'a'..'z' || ch in '0'..'9' || ch in " .,?!'\"-:;äöüßéèêàâçñ"
-            }.replace(Regex("\\s+"), " ").trim()
-        }
-    }
-
     private fun processLatestFrame() {
-        if (isProcessing || !isModelReady) return
+        if (isProcessing) return
         val reader = imageReader ?: return
-        val recognizer = textRecognizer ?: return
 
         val image = try {
             reader.acquireLatestImage()
@@ -462,7 +400,6 @@ class SubtitleService : Service() {
             val scaleX = imgW.toFloat() / screenW
             val scaleY = imgH.toFloat() / screenH
 
-            // Sarı çerçeve gizliyken (INVISIBLE) bile scanParams.x/y koordinatları geçerlidir
             val padX = (scanParams.width * 0.06f).toInt()
             val padY = (scanParams.height * 0.12f).toInt()
 
@@ -475,21 +412,31 @@ class SubtitleService : Service() {
             rawBitmap.recycle()
 
             val inputImage = InputImage.fromBitmap(cropped, 0)
-            recognizer.process(inputImage)
-                .addOnSuccessListener { visionText ->
-                    val rawJoined = visionText.text.replace("\n", " ").trim()
-                    val filtered = filterBySelectedScript(rawJoined)
 
-                    val minLen = if (currentSrc in listOf(
-                            TranslateLanguage.JAPANESE,
-                            TranslateLanguage.KOREAN,
-                            TranslateLanguage.CHINESE
-                        )
-                    ) 2 else 3
+            // Tüm alfabeleri paralel tara (Latin + Korece + Japonca + Çince)
+            val tLatin = latinRecognizer.process(inputImage)
+            val tKorean = koreanRecognizer.process(inputImage)
+            val tJapanese = japaneseRecognizer.process(inputImage)
+            val tChinese = chineseRecognizer.process(inputImage)
 
-                    if (filtered.length >= minLen) {
+            Tasks.whenAllComplete(tLatin, tKorean, tJapanese, tChinese)
+                .addOnCompleteListener {
+                    val latinTxt = if (tLatin.isSuccessful) tLatin.result.text.replace("\n", " ").trim() else ""
+                    val korTxt = if (tKorean.isSuccessful) tKorean.result.text.replace("\n", " ").trim() else ""
+                    val japTxt = if (tJapanese.isSuccessful) tJapanese.result.text.replace("\n", " ").trim() else ""
+                    val chiTxt = if (tChinese.isSuccessful) tChinese.result.text.replace("\n", " ").trim() else ""
+
+                    // Hangi alfabede anlamlı karakter çoğunluktaysa onu seç
+                    val bestText = when {
+                        korTxt.any { it in '\uAC00'..'\uD7AF' } -> korTxt
+                        japTxt.any { it in '\u3040'..'\u30FF' } -> japTxt
+                        chiTxt.any { it in '\u4E00'..'\u9FFF' } -> chiTxt
+                        else -> latinTxt
+                    }.replace(Regex("\\s+"), " ").trim()
+
+                    if (bestText.length >= 2) {
                         emptyCount = 0
-                        translateAndShow(filtered)
+                        autoDetectAndTranslate(bestText)
                     } else {
                         emptyCount++
                         if (emptyCount >= 3) {
@@ -497,8 +444,7 @@ class SubtitleService : Service() {
                             lastText = ""
                         }
                     }
-                }
-                .addOnCompleteListener {
+
                     cropped.recycle()
                     isProcessing = false
                 }
@@ -508,14 +454,51 @@ class SubtitleService : Service() {
         }
     }
 
-    private fun translateAndShow(sourceText: String) {
+    private fun autoDetectAndTranslate(sourceText: String) {
         if (sourceText == lastText) return
         lastText = sourceText
-        translator?.translate(sourceText)
-            ?.addOnSuccessListener { translated ->
+
+        val prefs = getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE)
+        val tgt = prefs.getString("tgt", TranslateLanguage.TURKISH) ?: TranslateLanguage.TURKISH
+
+        languageIdentifier.identifyLanguage(sourceText)
+            .addOnSuccessListener { langCode ->
+                val detectedSrc = TranslateLanguage.fromLanguageTag(langCode) ?: TranslateLanguage.ENGLISH
+                if (detectedSrc == tgt) {
+                    subtitleView.text = sourceText
+                    subtitleView.visibility = View.VISIBLE
+                    return@addOnSuccessListener
+                }
+                translateWithPair(sourceText, detectedSrc, tgt)
+            }
+            .addOnFailureListener {
+                translateWithPair(sourceText, TranslateLanguage.ENGLISH, tgt)
+            }
+    }
+
+    private fun translateWithPair(text: String, src: String, tgt: String) {
+        val key = "${src}_$tgt"
+        val translator = translators.getOrPut(key) {
+            val opts = TranslatorOptions.Builder().setSourceLanguage(src).setTargetLanguage(tgt).build()
+            Translation.getClient(opts)
+        }
+
+        if (readyPairs.contains(key)) {
+            translator.translate(text).addOnSuccessListener { translated ->
                 subtitleView.text = translated
                 subtitleView.visibility = View.VISIBLE
             }
+        } else {
+            subtitleView.text = "Yeni dil algılandı, paket indiriliyor..."
+            subtitleView.visibility = View.VISIBLE
+            translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
+                .addOnSuccessListener {
+                    readyPairs.add(key)
+                    translator.translate(text).addOnSuccessListener { translated ->
+                        subtitleView.text = translated
+                    }
+                }
+        }
     }
 
     override fun onDestroy() {
@@ -530,7 +513,11 @@ class SubtitleService : Service() {
         if (::scanBox.isInitialized) {
             try { windowManager.removeView(scanBox) } catch (_: Exception) {}
         }
-        translator?.close()
-        textRecognizer?.close()
+        translators.values.forEach { it.close() }
+        latinRecognizer.close()
+        koreanRecognizer.close()
+        japaneseRecognizer.close()
+        chineseRecognizer.close()
+        languageIdentifier.close()
     }
 }
