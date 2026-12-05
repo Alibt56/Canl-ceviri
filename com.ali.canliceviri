@@ -19,47 +19,68 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Spinner
+import android.widget.Switch
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import com.google.mlkit.common.model.DownloadConditions
+import com.android.billingclient.api.AcknowledgePurchaseParams
+import com.android.billingclient.api.BillingClient
+import com.android.billingclient.api.BillingClientStateListener
+import com.android.billingclient.api.BillingFlowParams
+import com.android.billingclient.api.BillingResult
+import com.android.billingclient.api.ProductDetails
+import com.android.billingclient.api.Purchase
+import com.android.billingclient.api.PurchasesUpdatedListener
+import com.android.billingclient.api.QueryProductDetailsParams
+import com.android.billingclient.api.QueryPurchasesParams
 import com.google.mlkit.nl.translate.TranslateLanguage
-import com.google.mlkit.nl.translate.Translation
-import com.google.mlkit.nl.translate.TranslatorOptions
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
 
     private lateinit var statusText: TextView
+    private lateinit var proStatusText: TextView
+    private lateinit var btnUpgrade: Button
     private lateinit var projectionManager: MediaProjectionManager
+    private lateinit var billingClient: BillingClient
+    private var proProductDetails: ProductDetails? = null
+
+    private val PRO_PRODUCT_ID = "pro_altyazi_ozellikleri"
     private val REQ_OVERLAY = 101
     private val REQ_PROJECTION = 102
 
-    private val languages = listOf(
+    private val targetLanguages = listOf(
         "Türkçe" to TranslateLanguage.TURKISH,
         "İngilizce" to TranslateLanguage.ENGLISH,
-        "Korece" to TranslateLanguage.KOREAN,
-        "Japonca" to TranslateLanguage.JAPANESE,
-        "Çince" to TranslateLanguage.CHINESE,
         "Almanca" to TranslateLanguage.GERMAN,
         "Arapça" to TranslateLanguage.ARABIC,
         "Rusça" to TranslateLanguage.RUSSIAN,
         "İspanyolca" to TranslateLanguage.SPANISH,
-        "Fransızca" to TranslateLanguage.FRENCH
+        "Fransızca" to TranslateLanguage.FRENCH,
+        "Korece" to TranslateLanguage.KOREAN,
+        "Japonca" to TranslateLanguage.JAPANESE,
+        "Çince" to TranslateLanguage.CHINESE
     )
 
     private val colors = listOf(
-        "Beyaz" to Color.WHITE,
-        "Sarı (Sinema)" to Color.YELLOW,
-        "Açık Yeşil" to Color.GREEN,
-        "Camgöbeği" to Color.CYAN
+        "Beyaz (Ücretsiz)" to Color.WHITE,
+        "Sarı - Sinema (PRO)" to Color.YELLOW,
+        "Açık Yeşil (PRO)" to Color.GREEN,
+        "Camgöbeği (PRO)" to Color.CYAN
     )
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-
-        projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         val prefs = getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE)
+        val isDark = prefs.getBoolean("dark_mode", true)
+        AppCompatDelegate.setDefaultNightMode(
+            if (isDark) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+        )
+
+        super.onCreate(savedInstanceState)
+        projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        setupBilling()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -70,74 +91,88 @@ class MainActivity : AppCompatActivity() {
         val scroll = ScrollView(this)
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(50, 60, 50, 60)
+            setPadding(50, 50, 50, 50)
+        }
+
+        // Karanlık / Aydınlık Mod Anahtarı
+        val switchTheme = Switch(this).apply {
+            text = "Karanlık Mod (Gece Teması)"
+            isChecked = isDark
+            setPadding(0, 0, 0, 24)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean("dark_mode", checked).apply()
+                AppCompatDelegate.setDefaultNightMode(
+                    if (checked) AppCompatDelegate.MODE_NIGHT_YES else AppCompatDelegate.MODE_NIGHT_NO
+                )
+            }
         }
 
         statusText = TextView(this).apply {
-            text = "Durum: Dil paketi kontrol ediliyor..."
+            text = "Durum: Otomatik Dil Algılama Hazır"
             textSize = 16f
-            setPadding(0, 0, 0, 24)
+            setPadding(0, 0, 0, 12)
         }
 
-        val lblSource = TextView(this).apply { text = "Kaynak Dil (Videodaki Yazı):" }
-        val spSource = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, languages.map { it.first })
-            setSelection(languages.indexOfFirst { it.second == prefs.getString("src", TranslateLanguage.ENGLISH) }.coerceAtLeast(0))
+        proStatusText = TextView(this).apply {
+            text = if (isProUnlocked()) "Üyelik: PRO Aktif (Tüm Görünüm Ayarları Açık)" else "Üyelik: Ücretsiz Sürüm (Görünüm Ayarları Kilitli)"
+            textSize = 14f
+            setPadding(0, 0, 0, 20)
         }
 
-        val lblTarget = TextView(this).apply {
-            text = "Hedef Dil (Çevrilecek Dil):"
-            setPadding(0, 16, 0, 0)
+        val lblAutoInfo = TextView(this).apply {
+            text = "Kaynak Dil: OTOMATİK (Videodaki dili kendisi algılar)"
+            setPadding(0, 8, 0, 16)
         }
+
+        val lblTarget = TextView(this).apply { text = "Çevrilecek Dil (Hedef Dil):" }
         val spTarget = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, languages.map { it.first })
-            setSelection(languages.indexOfFirst { it.second == prefs.getString("tgt", TranslateLanguage.TURKISH) }.coerceAtLeast(0))
-        }
-
-        val onLangChanged = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
-                val srcCode = languages[spSource.selectedItemPosition].second
-                val tgtCode = languages[spTarget.selectedItemPosition].second
-                prefs.edit().putString("src", srcCode).putString("tgt", tgtCode).apply()
-                downloadModel(srcCode, tgtCode)
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, targetLanguages.map { it.first })
+            setSelection(targetLanguages.indexOfFirst { it.second == prefs.getString("tgt", TranslateLanguage.TURKISH) }.coerceAtLeast(0))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    prefs.edit().putString("tgt", targetLanguages[pos].second).apply()
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) {}
             }
-            override fun onNothingSelected(p: AdapterView<*>?) {}
         }
-        spSource.onItemSelectedListener = onLangChanged
-        spTarget.onItemSelectedListener = onLangChanged
 
-        // Çeviri / Tarama Hızı Ayarı (200 ms - 2000 ms)
         val savedSpeedMs = prefs.getInt("scan_speed_ms", 400)
         val lblSpeed = TextView(this).apply {
-            text = "Çeviri Hızı: Her %.1f saniyede bir".format(savedSpeedMs / 1000.0)
+            text = "Çeviri Hızı (Ücretsiz): Her %.1f saniyede bir".format(savedSpeedMs / 1000.0)
             setPadding(0, 24, 0, 0)
         }
         val seekSpeed = SeekBar(this).apply {
-            max = 18 // 0.2 sn (200ms) ile 2.0 sn (2000ms) arası
+            max = 18
             progress = ((savedSpeedMs - 200) / 100).coerceIn(0, 18)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
                     val ms = 200 + (p * 100)
-                    lblSpeed.text = "Çeviri Hızı: Her %.1f saniyede bir".format(ms / 1000.0)
+                    lblSpeed.text = "Çeviri Hızı (Ücretsiz): Her %.1f saniyede bir".format(ms / 1000.0)
                     prefs.edit().putInt("scan_speed_ms", ms).apply()
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
                 override fun onStopTrackingTouch(sb: SeekBar?) {}
             })
         }
-
+        // PRO ÖZELLİK 1: Yazı Boyutu
         val savedSize = prefs.getInt("text_size", 18)
         val lblSize = TextView(this).apply {
-            text = "Yazı Boyutu: $savedSize"
-            setPadding(0, 20, 0, 0)
+            text = "Yazı Boyutu [PRO]: $savedSize"
+            setPadding(0, 24, 0, 0)
         }
         val seekSize = SeekBar(this).apply {
             max = 18
             progress = (savedSize - 14).coerceIn(0, 18)
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    if (!isProUnlocked()) {
+                        progress = 4 // 18 varsayılanına geri al
+                        promptProPurchase("Yazı boyutunu değiştirmek PRO özelliğidir.")
+                        return
+                    }
                     val size = 14 + p
-                    lblSize.text = "Yazı Boyutu: $size"
+                    lblSize.text = "Yazı Boyutu [PRO]: $size"
                     prefs.edit().putInt("text_size", size).apply()
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -145,9 +180,10 @@ class MainActivity : AppCompatActivity() {
             })
         }
 
+        // PRO ÖZELLİK 2: Saydamlık
         val savedAlpha = prefs.getInt("bg_alpha", 85)
         val lblAlpha = TextView(this).apply {
-            text = "Arka Plan Koyuluğu (Saydamlık): %$savedAlpha"
+            text = "Arka Plan Saydamlığı [PRO]: %$savedAlpha"
             setPadding(0, 20, 0, 0)
         }
         val seekAlpha = SeekBar(this).apply {
@@ -155,7 +191,13 @@ class MainActivity : AppCompatActivity() {
             progress = savedAlpha
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    lblAlpha.text = "Arka Plan Koyuluğu (Saydamlık): %$p"
+                    if (!fromUser) return
+                    if (!isProUnlocked()) {
+                        progress = 85
+                        promptProPurchase("Saydamlık ayarı PRO özelliğidir.")
+                        return
+                    }
+                    lblAlpha.text = "Arka Plan Saydamlığı [PRO]: %$p"
                     prefs.edit().putInt("bg_alpha", p).apply()
                 }
                 override fun onStartTrackingTouch(sb: SeekBar?) {}
@@ -163,8 +205,9 @@ class MainActivity : AppCompatActivity() {
             })
         }
 
+        // PRO ÖZELLİK 3: Altyazı Rengi
         val lblColor = TextView(this).apply {
-            text = "Altyazı Rengi:"
+            text = "Altyazı Rengi [PRO]:"
             setPadding(0, 20, 0, 0)
         }
         val spColor = Spinner(this).apply {
@@ -173,14 +216,26 @@ class MainActivity : AppCompatActivity() {
             setSelection(colors.indexOfFirst { it.second == savedColor }.coerceAtLeast(0))
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    if (pos > 0 && !isProUnlocked()) {
+                        setSelection(0)
+                        prefs.edit().putInt("text_color", Color.WHITE).apply()
+                        promptProPurchase("Renk seçenekleri PRO özelliğidir.")
+                        return
+                    }
                     prefs.edit().putInt("text_color", colors[pos].second).apply()
                 }
                 override fun onNothingSelected(p: AdapterView<*>?) {}
             }
         }
 
+        btnUpgrade = Button(this).apply {
+            text = "PRO Sürüme Geç (Boyut, Renk ve Saydamlık Kilidini Aç)"
+            visibility = if (isProUnlocked()) View.GONE else View.VISIBLE
+            setOnClickListener { launchPurchaseFlow() }
+        }
+
         val btnStart = Button(this).apply {
-            text = "Canlı Altyazı Çevirisini Başlat"
+            text = "Canlı Altyazı Çevirisini Başlat (Ücretsiz)"
             setOnClickListener { startCaptureFlow() }
         }
 
@@ -192,9 +247,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        layout.addView(switchTheme)
         layout.addView(statusText)
-        layout.addView(lblSource)
-        layout.addView(spSource)
+        layout.addView(proStatusText)
+        layout.addView(lblAutoInfo)
         layout.addView(lblTarget)
         layout.addView(spTarget)
         layout.addView(lblSpeed)
@@ -205,10 +261,104 @@ class MainActivity : AppCompatActivity() {
         layout.addView(seekAlpha)
         layout.addView(lblColor)
         layout.addView(spColor)
+        layout.addView(btnUpgrade)
         layout.addView(btnStart)
         layout.addView(btnStop)
         scroll.addView(layout)
         setContentView(scroll)
+    }
+
+    private fun isProUnlocked(): Boolean {
+        return getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE).getBoolean("is_pro", false)
+    }
+
+    private fun promptProPurchase(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        launchPurchaseFlow()
+    }
+
+    private fun setupBilling() {
+        billingClient = BillingClient.newBuilder(this)
+            .setListener(this)
+            .enablePendingPurchases()
+            .build()
+
+        billingClient.startConnection(object : BillingClientStateListener {
+            override fun onBillingSetupFinished(result: BillingResult) {
+                if (result.responseCode == BillingClient.BillingResponseCode.OK) {
+                    queryProProduct()
+                    restorePurchases()
+                }
+            }
+            override fun onBillingServiceDisconnected() {}
+        })
+    }
+
+    private fun queryProProduct() {
+        val productList = listOf(
+            QueryProductDetailsParams.Product.newBuilder()
+                .setProductId(PRO_PRODUCT_ID)
+                .setProductType(BillingClient.ProductType.INAPP)
+                .build()
+        )
+        val params = QueryProductDetailsParams.newBuilder().setProductList(productList).build()
+        billingClient.queryProductDetailsAsync(params) { _, list ->
+            if (list.isNotEmpty()) {
+                proProductDetails = list[0]
+            }
+        }
+    }
+
+    private fun restorePurchases() {
+        val params = QueryPurchasesParams.newBuilder().setProductType(BillingClient.ProductType.INAPP).build()
+        billingClient.queryPurchasesAsync(params) { _, purchases ->
+            for (p in purchases) {
+                if (p.products.contains(PRO_PRODUCT_ID) && p.purchaseState == Purchase.PurchaseState.PURCHASED) {
+                    unlockPro()
+                }
+            }
+        }
+    }
+
+    private fun launchPurchaseFlow() {
+        val details = proProductDetails
+        if (details == null) {
+            Toast.makeText(this, "Play Store ödeme bağlantısı hazırlanıyor, lütfen Play Store üzerinden indirilen sürümde deneyin.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val productParams = BillingFlowParams.ProductDetailsParams.newBuilder()
+            .setProductDetails(details)
+            .build()
+        val flowParams = BillingFlowParams.newBuilder()
+            .setProductDetailsParamsList(listOf(productParams))
+            .build()
+        billingClient.launchBillingFlow(this, flowParams)
+    }
+
+    override fun onPurchasesUpdated(result: BillingResult, purchases: MutableList<Purchase>?) {
+        if (result.responseCode == BillingClient.BillingResponseCode.OK && purchases != null) {
+            for (purchase in purchases) {
+                if (purchase.purchaseState == Purchase.PurchaseState.PURCHASED) {
+                    if (!purchase.isAcknowledged) {
+                        val ackParams = AcknowledgePurchaseParams.newBuilder()
+                            .setPurchaseToken(purchase.purchaseToken)
+                            .build()
+                        billingClient.acknowledgePurchase(ackParams) { unlockPro() }
+                    } else {
+                        unlockPro()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun unlockPro() {
+        getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE).edit().putBoolean("is_pro", true).apply()
+        runOnUiThread {
+            proStatusText.text = "Üyelik: PRO Aktif (Tüm Görünüm Ayarları Açık)"
+            btnUpgrade.visibility = View.GONE
+            Toast.makeText(this, "PRO sürüm aktif edildi!", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun startCaptureFlow() {
@@ -239,20 +389,5 @@ class MainActivity : AppCompatActivity() {
             statusText.text = "Durum: AKTİF! Sarı çerçeveyi ayarlayıp ▶ basın."
             moveTaskToBack(true)
         }
-    }
-
-    private fun downloadModel(src: String, tgt: String) {
-        statusText.text = "Durum: Dil paketi kontrol ediliyor..."
-        val options = TranslatorOptions.Builder().setSourceLanguage(src).setTargetLanguage(tgt).build()
-        val translator = Translation.getClient(options)
-        translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
-            .addOnSuccessListener {
-                statusText.text = "Durum: Seçilen dil paketi hazır!"
-                translator.close()
-            }
-            .addOnFailureListener {
-                statusText.text = "Durum: Dil paketi indirilemedi (İnterneti kontrol edin)."
-                translator.close()
-            }
     }
 }
