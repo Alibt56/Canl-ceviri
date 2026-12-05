@@ -32,6 +32,7 @@ import androidx.core.app.NotificationCompat
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.nl.languageid.LanguageIdentification
+import com.google.mlkit.nl.languageid.LanguageIdentificationOptions
 import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
@@ -60,7 +61,9 @@ class SubtitleService : Service() {
     private val koreanRecognizer = TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
     private val japaneseRecognizer = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
     private val chineseRecognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-    private val languageIdentifier = LanguageIdentification.getClient()
+    private val languageIdentifier = LanguageIdentification.getClient(
+        LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.55f).build()
+    )
 
     private val translators = mutableMapOf<String, Translator>()
     private val handler = Handler(Looper.getMainLooper())
@@ -79,7 +82,9 @@ class SubtitleService : Service() {
                 processLatestFrame()
             }
             val prefs = getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE)
-            val delayMs = prefs.getInt("scan_speed_ms", 400).toLong().coerceIn(200L, 2000L)
+            val isPro = prefs.getBoolean("is_pro", false)
+            val minSpeed = if (isPro) 200L else 500L
+            val delayMs = prefs.getInt("scan_speed_ms", 500).toLong().coerceIn(minSpeed, 2000L)
             handler.postDelayed(this, delayMs)
         }
     }
@@ -407,6 +412,16 @@ class SubtitleService : Service() {
         windowManager.addView(subtitleContainer, subParams)
     }
 
+    // Görüntü dokularından veya tek sembollerden oluşan sahte/anlamsız OCR çıktılarını eler
+    private fun isMeaningfulText(text: String): Boolean {
+        val cleaned = text.trim()
+        if (cleaned.length < 2) return false
+        val letterCount = cleaned.count { it.isLetter() }
+        if (letterCount < 2) return false
+        val letterRatio = letterCount.toFloat() / cleaned.replace(" ", "").length.coerceAtLeast(1)
+        return letterRatio >= 0.50f
+    }
+
     private fun processLatestFrame() {
         if (!isServiceAlive || isProcessing) return
         val reader = imageReader ?: return
@@ -441,8 +456,8 @@ class SubtitleService : Service() {
             val scaleX = imgW.toFloat() / screenW
             val scaleY = imgH.toFloat() / screenH
 
-            val padX = (scanParams.width * 0.06f).toInt()
-            val padY = (scanParams.height * 0.12f).toInt()
+            val padX = (scanParams.width * 0.05f).toInt()
+            val padY = (scanParams.height * 0.10f).toInt()
 
             val cropX = ((scanParams.x - padX) * scaleX).toInt().coerceIn(0, (imgW - 20).coerceAtLeast(0))
             val cropY = ((scanParams.y - padY) * scaleY).toInt().coerceIn(0, (imgH - 20).coerceAtLeast(0))
@@ -475,18 +490,18 @@ class SubtitleService : Service() {
                             val chiTxt = if (tChinese.isSuccessful) tChinese.result.text.replace("\n", " ").trim() else ""
 
                             val bestText = when {
-                                korTxt.any { it in '\uAC00'..'\uD7AF' } -> korTxt
-                                japTxt.any { it in '\u3040'..'\u30FF' } -> japTxt
-                                chiTxt.any { it in '\u4E00'..'\u9FFF' } -> chiTxt
+                                korTxt.count { it in '\uAC00'..'\uD7AF' } >= 2 -> korTxt
+                                japTxt.count { it in '\u3040'..'\u30FF' } >= 2 -> japTxt
+                                chiTxt.count { it in '\u4E00'..'\u9FFF' } >= 2 -> chiTxt
                                 else -> latinTxt
                             }.replace(Regex("\\s+"), " ").trim()
 
-                            if (bestText.length >= 2) {
+                            if (isMeaningfulText(bestText)) {
                                 emptyCount = 0
                                 autoDetectAndTranslate(bestText)
                             } else {
                                 emptyCount++
-                                if (emptyCount >= 3) {
+                                if (emptyCount >= 2) {
                                     subtitleView.visibility = View.INVISIBLE
                                     lastText = ""
                                 }
@@ -511,13 +526,12 @@ class SubtitleService : Service() {
         val prefs = getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE)
         val tgt = prefs.getString("tgt", TranslateLanguage.TURKISH) ?: TranslateLanguage.TURKISH
 
-        // Alfabe karakterlerinden dili anında tanı (gecikme olmadan)
         val scriptDetected = when {
-            sourceText.any { it in '\uAC00'..'\uD7AF' } -> TranslateLanguage.KOREAN
-            sourceText.any { it in '\u3040'..'\u30FF' } -> TranslateLanguage.JAPANESE
-            sourceText.any { it in '\u4E00'..'\u9FFF' } -> TranslateLanguage.CHINESE
-            sourceText.any { it in '\u0600'..'\u06FF' } -> TranslateLanguage.ARABIC
-            sourceText.any { it in '\u0400'..'\u04FF' } -> TranslateLanguage.RUSSIAN
+            sourceText.count { it in '\uAC00'..'\uD7AF' } >= 2 -> TranslateLanguage.KOREAN
+            sourceText.count { it in '\u3040'..'\u30FF' } >= 2 -> TranslateLanguage.JAPANESE
+            sourceText.count { it in '\u4E00'..'\u9FFF' } >= 2 -> TranslateLanguage.CHINESE
+            sourceText.count { it in '\u0600'..'\u06FF' } >= 2 -> TranslateLanguage.ARABIC
+            sourceText.count { it in '\u0400'..'\u04FF' } >= 2 -> TranslateLanguage.RUSSIAN
             else -> null
         }
 
@@ -529,10 +543,13 @@ class SubtitleService : Service() {
         languageIdentifier.identifyLanguage(sourceText)
             .addOnSuccessListener { langCode ->
                 if (!isServiceAlive) return@addOnSuccessListener
-                val detectedSrc = TranslateLanguage.fromLanguageTag(langCode) ?: TranslateLanguage.ENGLISH
+                val detectedSrc = if (langCode == "und") {
+                    TranslateLanguage.ENGLISH
+                } else {
+                    TranslateLanguage.fromLanguageTag(langCode) ?: TranslateLanguage.ENGLISH
+                }
                 if (detectedSrc == tgt) {
-                    subtitleView.text = sourceText
-                    subtitleView.visibility = View.VISIBLE
+                    displayResult(sourceText, sourceText)
                     return@addOnSuccessListener
                 }
                 translateWithPair(sourceText, detectedSrc, tgt)
@@ -555,11 +572,37 @@ class SubtitleService : Service() {
                 if (!isServiceAlive) return@addOnSuccessListener
                 translator.translate(text).addOnSuccessListener { translated ->
                     if (isServiceAlive) {
-                        subtitleView.text = translated
-                        subtitleView.visibility = View.VISIBLE
+                        displayResult(text, translated)
                     }
                 }
             }
+    }
+
+    private fun displayResult(original: String, translated: String) {
+        val prefs = getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE)
+        val isPro = prefs.getBoolean("is_pro", false)
+        val isBilingual = isPro && prefs.getBoolean("bilingual_mode", false)
+
+        subtitleView.text = if (isBilingual && original != translated) {
+            "$original\n$translated"
+        } else {
+            translated
+        }
+        subtitleView.visibility = View.VISIBLE
+
+        if (isPro && translated.length >= 3) {
+            saveToHistory(prefs, translated)
+        }
+    }
+
+    private fun saveToHistory(prefs: android.content.SharedPreferences, line: String) {
+        val current = prefs.getString("history_list", "") ?: ""
+        val list = current.split("|||").filter { it.isNotBlank() }.toMutableList()
+        if (list.lastOrNull() != line) {
+            list.add(line)
+            if (list.size > 30) list.removeAt(0)
+            prefs.edit().putString("history_list", list.joinToString("|||")).apply()
+        }
     }
 
     override fun onDestroy() {
