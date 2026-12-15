@@ -446,9 +446,9 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
                 .build()
         )
         val params = QueryProductDetailsParams.newBuilder().setProductList(productList).build()
-        billingClient.queryProductDetailsAsync(params) { _, list ->
-            if (list.isNotEmpty()) proProductDetails = list[0]
-        }
+        billingClient.queryProductDetailsAsync(params) { _, result ->
+    proProductDetails = result.productDetailsList.firstOrNull()
+}
     }
 
     private fun restorePurchases() {
