@@ -3,6 +3,8 @@ on:
   workflow_dispatch:
   push:
     branches: [ ana, main ]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -33,26 +35,18 @@ jobs:
             echo "Sabit Keystore basariyla yuklendi."
           else
             rm -f release.keystore
-            echo "Yeni kalici anahtar uretiliyor..."
             keytool -genkey -v -keystore release.keystore -alias canliceviri -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=Ali Bato, O=SubLive, L=Istanbul, C=TR"
-            echo "=== YENI KALICI KEYSTORE BASE64 BASLANGIC ==="
-            base64 -w 0 release.keystore
-            echo ""
-            echo "=== YENI KALICI KEYSTORE BASE64 BITIS ==="
           fi
       - name: Build Debug APK and Signed Release AAB
         run: |
           yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses > /dev/null 2>&1 || true
           gradle assembleDebug bundleRelease
           jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 -keystore release.keystore -storepass 123456 app/build/outputs/bundle/release/app-release.aab canliceviri
-      - name: Upload APK
-        uses: actions/upload-artifact@v6
+      - name: Publish Direct AAB and APK
+        uses: softprops/action-gh-release@v2
         with:
-          name: SubLive-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
-      - name: Upload Play Store AAB
-        uses: actions/upload-artifact@v6
-        with:
-          name: SubLive-PlayStore-AAB
-          path: app/build/outputs/bundle/release/app-release.aab
-          
+          tag_name: v1.0-${{ github.run_number }}
+          files: |
+            app/build/outputs/bundle/release/app-release.aab
+            app/build/outputs/apk/debug/app-debug.apk
+            
