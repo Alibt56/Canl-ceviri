@@ -27,13 +27,16 @@ jobs:
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            echo "$KEYSTORE_BASE64" | base64 -d > release.keystore
+          CLEAN_B64=$(printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]')
+          if [ -n "$CLEAN_B64" ] && printf '%s' "$CLEAN_B64" | base64 -d > release.keystore 2>/dev/null && [ -s release.keystore ]; then
+            echo "Sabit Keystore basariyla yuklendi."
           else
+            echo "Gecerli Keystore bulunamadi, yeni kalici anahtar uretiliyor..."
             keytool -genkey -v -keystore release.keystore -alias canliceviri -keyalg RSA -keysize 2048 -validity 10000 -storepass 123456 -keypass 123456 -dname "CN=Ali Bato, O=SubLive, L=Istanbul, C=TR"
-            echo "=== YENI KALICI KEYSTORE BASE64 (BUNU GITHUB SECRETS OLARAK KAYDET) ==="
+            echo "=== YENI KALICI KEYSTORE BASE64 BASLANGIC ==="
             base64 -w 0 release.keystore
             echo ""
+            echo "=== YENI KALICI KEYSTORE BASE64 BITIS ==="
           fi
       - name: Build Debug APK and Signed Release AAB
         run: |
