@@ -423,9 +423,13 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
 
     private fun setupBilling() {
         billingClient = BillingClient.newBuilder(this)
-            .setListener(this)
-            .enablePendingPurchases()
+    .setListener(this)
+    .enablePendingPurchases(
+        PendingPurchasesParams.newBuilder()
+            .enableOneTimeProducts()
             .build()
+    )
+    .build()
 
         billingClient.startConnection(object : BillingClientStateListener {
             override fun onBillingSetupFinished(result: BillingResult) {
