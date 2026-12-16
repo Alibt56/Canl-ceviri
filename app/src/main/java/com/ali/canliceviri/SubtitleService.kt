@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -56,6 +57,8 @@ class SubtitleService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
+    private var currentDisplayW = 0
+    private var currentDisplayH = 0
 
     private val latinRecognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     private val koreanRecognizer = TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
@@ -77,6 +80,11 @@ class SubtitleService : Service() {
     private val scanLoop = object : Runnable {
         override fun run() {
             if (!isServiceAlive) return
+            val w = resources.displayMetrics.widthPixels
+            val h = resources.displayMetrics.heightPixels
+            if (w != currentDisplayW || h != currentDisplayH) {
+                recreateDisplayAndRepositionBox(w, h)
+            }
             applySavedStyle()
             if (!isPaused) {
                 processLatestFrame()
@@ -90,6 +98,34 @@ class SubtitleService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (!isServiceAlive) return
+        handler.postDelayed({
+            if (isServiceAlive) {
+                val w = resources.displayMetrics.widthPixels
+                val h = resources.displayMetrics.heightPixels
+                recreateDisplayAndRepositionBox(w, h)
+            }
+        }, 250)
+    }
+
+    private fun recreateDisplayAndRepositionBox(newW: Int, newH: Int) {
+        if (newW <= 0 || newH <= 0) return
+        setupVirtualDisplayOnce()
+        if (::scanBox.isInitialized && ::scanParams.isInitialized) {
+            val isLandscape = newW > newH
+            scanParams.width = if (isLandscape) (newW * 0.72).toInt() else (newW * 0.88).toInt()
+            scanParams.height = if (isLandscape) (newH * 0.22).toInt() else (newH * 0.15).toInt()
+            scanParams.x = ((newW - scanParams.width) / 2).coerceAtLeast(0)
+            scanParams.y = if (isLandscape) (newH * 0.72).toInt() else (newH * 0.62).toInt()
+            try {
+                windowManager.updateViewLayout(scanBox, scanParams)
+            } catch (_: Exception) {}
+            lastText = ""
+        }
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == "ACTION_STOP") {
@@ -181,8 +217,8 @@ class SubtitleService : Service() {
         }
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("SubLive Hazır")
-            .setContentText("Sarı çerçeveyi ayarlayıp ▶ tuşuna basın")
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentText("Sarı çerçeveyi altyazıya hizalayıp ▶ tuşuna basın")
+            .setSmallIcon(R.drawable.ic_launcher)
             .build()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -198,20 +234,28 @@ class SubtitleService : Service() {
         val h = metrics.heightPixels.coerceAtLeast(1)
         val density = metrics.densityDpi
 
+        currentDisplayW = w
+        currentDisplayH = h
+
         try { virtualDisplay?.release() } catch (_: Exception) {}
         try { imageReader?.close() } catch (_: Exception) {}
 
         imageReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
-        virtualDisplay = mediaProjection?.createVirtualDisplay(
-            "CanliCeviriEkran",
-            w,
-            h,
-            density,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            imageReader?.surface,
-            null,
-            null
-        )
+        if (virtualDisplay != null) {
+            virtualDisplay?.resize(w, h, density)
+            virtualDisplay?.surface = imageReader?.surface
+        } else {
+            virtualDisplay = mediaProjection?.createVirtualDisplay(
+                "CanliCeviriEkran",
+                w,
+                h,
+                density,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                imageReader?.surface,
+                null,
+                null
+            )
+        }
     }
 
     private fun applySavedStyle() {
@@ -226,7 +270,11 @@ class SubtitleService : Service() {
 
         subtitleView.textSize = size
         subtitleView.setTextColor(color)
-        subtitleContainer.setBackgroundColor(Color.argb(alphaByte, 0, 0, 0))
+        subtitleContainer.background = GradientDrawable().apply {
+            setColor(Color.argb(alphaByte, 10, 15, 28))
+            cornerRadius = 24f
+            setStroke(2, Color.argb(90, 255, 255, 255))
+        }
     }
         private fun setupFloatingWindows() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
@@ -242,9 +290,9 @@ class SubtitleService : Service() {
 
         scanBox = FrameLayout(this).apply {
             background = GradientDrawable().apply {
-                setColor(Color.argb(25, 255, 235, 59))
-                setStroke(4, Color.argb(220, 255, 235, 59))
-                cornerRadius = 10f
+                setColor(Color.argb(25, 255, 213, 79))
+                setStroke(4, Color.argb(230, 255, 213, 79))
+                cornerRadius = 16f
             }
             visibility = View.VISIBLE
         }
@@ -252,16 +300,16 @@ class SubtitleService : Service() {
         val hintText = TextView(this).apply {
             text = "Altyazı Alanı (Sürükle / Boyutlandır)"
             textSize = 11f
-            setTextColor(Color.YELLOW)
-            setPadding(12, 4, 12, 4)
+            setTextColor(Color.parseColor("#FFD54F"))
+            setPadding(14, 6, 14, 6)
         }
         scanBox.addView(hintText)
 
         val resizeHandle = TextView(this).apply {
             text = "◢"
             textSize = 18f
-            setTextColor(Color.YELLOW)
-            setPadding(20, 12, 12, 6)
+            setTextColor(Color.parseColor("#FFD54F"))
+            setPadding(20, 12, 14, 8)
         }
         scanBox.addView(
             resizeHandle,
@@ -343,7 +391,7 @@ class SubtitleService : Service() {
         subtitleContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(24, 14, 16, 14)
+            setPadding(28, 16, 20, 16)
         }
 
         subtitleView = TextView(this).apply {
@@ -356,7 +404,7 @@ class SubtitleService : Service() {
         pauseBtn = TextView(this).apply {
             text = "▶"
             textSize = 22f
-            setTextColor(Color.YELLOW)
+            setTextColor(Color.parseColor("#FFD54F"))
             setPadding(22, 8, 14, 8)
             setOnClickListener {
                 isPaused = !isPaused
@@ -385,8 +433,8 @@ class SubtitleService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            y = 120
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = 48
         }
 
         subtitleView.setOnTouchListener(object : View.OnTouchListener {
@@ -400,7 +448,7 @@ class SubtitleService : Service() {
                         return true
                     }
                     MotionEvent.ACTION_MOVE -> {
-                        subParams.y = initialY - (event.rawY - initialTouchY).toInt()
+                        subParams.y = (initialY + (event.rawY - initialTouchY).toInt()).coerceAtLeast(10)
                         try { windowManager.updateViewLayout(subtitleContainer, subParams) } catch (_: Exception) {}
                         return true
                     }
@@ -412,14 +460,13 @@ class SubtitleService : Service() {
         windowManager.addView(subtitleContainer, subParams)
     }
 
-    // Görüntü dokularından veya tek sembollerden oluşan sahte/anlamsız OCR çıktılarını eler
     private fun isMeaningfulText(text: String): Boolean {
         val cleaned = text.trim()
         if (cleaned.length < 2) return false
         val letterCount = cleaned.count { it.isLetter() }
         if (letterCount < 2) return false
         val letterRatio = letterCount.toFloat() / cleaned.replace(" ", "").length.coerceAtLeast(1)
-        return letterRatio >= 0.50f
+        return letterRatio >= 0.45f
     }
 
     private fun processLatestFrame() {
@@ -457,7 +504,7 @@ class SubtitleService : Service() {
             val scaleY = imgH.toFloat() / screenH
 
             val padX = (scanParams.width * 0.05f).toInt()
-            val padY = (scanParams.height * 0.10f).toInt()
+            val padY = (scanParams.height * 0.12f).toInt()
 
             val cropX = ((scanParams.x - padX) * scaleX).toInt().coerceIn(0, (imgW - 20).coerceAtLeast(0))
             val cropY = ((scanParams.y - padY) * scaleY).toInt().coerceIn(0, (imgH - 20).coerceAtLeast(0))
