@@ -40,6 +40,7 @@ import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.arabic.ArabicTextRecognizerOptions
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
@@ -65,11 +66,14 @@ class SubtitleService : Service() {
     private val koreanRecognizer = TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
     private val japaneseRecognizer = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
     private val chineseRecognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+    private val arabicRecognizer = TextRecognition.getClient(ArabicTextRecognizerOptions.Builder().build())
+
     private val languageIdentifier = LanguageIdentification.getClient(
         LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.55f).build()
     )
 
     private val translators = mutableMapOf<String, Translator>()
+    private val downloadingModels = mutableSetOf<String>()
     private val handler = Handler(Looper.getMainLooper())
 
     @Volatile private var isServiceAlive = false
@@ -97,8 +101,7 @@ class SubtitleService : Service() {
             handler.postDelayed(this, delayMs)
         }
     }
-
-    override fun onBind(intent: Intent?): IBinder? = null
+        override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
@@ -148,7 +151,7 @@ class SubtitleService : Service() {
         }
 
         try {
-            restoreModelsFromPermanentStorage()
+            cleanupExcessCache()
             isServiceAlive = true
             startForegroundNotification()
             if (!::subtitleContainer.isInitialized) {
@@ -177,14 +180,15 @@ class SubtitleService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun restoreModelsFromPermanentStorage() {
+    private fun cleanupExcessCache() {
         try {
-            val permanentRoot = File(filesDir, "sublive_kalici_diller")
-            if (!permanentRoot.exists()) return
-            permanentRoot.listFiles()?.forEach { savedDir ->
-                val targetInCache = File(cacheDir, savedDir.name)
-                if (!targetInCache.exists() || (targetInCache.listFiles()?.isEmpty() == true)) {
-                    savedDir.copyRecursively(targetInCache, overwrite = true)
+            val oldDuplicateDir = File(filesDir, "sublive_kalici_diller")
+            if (oldDuplicateDir.exists()) {
+                oldDuplicateDir.deleteRecursively()
+            }
+            cacheDir.listFiles()?.forEach { file ->
+                if (!file.name.contains("mlkit") && !file.name.contains("translate")) {
+                    file.deleteRecursively()
                 }
             }
         } catch (_: Exception) {}
@@ -245,7 +249,6 @@ class SubtitleService : Service() {
         }
     }
 
-    // DİKKAT: Ekran döndüğünde virtualDisplay.release() ÇAĞRILMAZ; resize() ile oturum canlı tutulur
     private fun updateVirtualDisplaySize(w: Int, h: Int) {
         val density = resources.displayMetrics.densityDpi
         currentDisplayW = w
@@ -475,9 +478,8 @@ class SubtitleService : Service() {
         })
 
         windowManager.addView(subtitleContainer, subParams)
-    }
-
-    private fun isMeaningfulText(text: String): Boolean {
+        }
+            private fun isMeaningfulText(text: String): Boolean {
         val cleaned = text.trim()
         if (cleaned.length < 2) return false
         val letterCount = cleaned.count { it.isLetter() }
@@ -486,14 +488,20 @@ class SubtitleService : Service() {
         return letterRatio >= 0.45f
     }
 
-    // Çift dil (Korece + İngilizce) üst üste binmiş altyazılarda yalnızca tek ve en temiz dil satırını seçer
-    private fun extractCleanSingleLanguageLine(rawLines: List<String>, keepKorean: Boolean, keepJapanese: Boolean, keepChinese: Boolean): String {
+    private fun extractCleanSingleLanguageLine(
+        rawLines: List<String>,
+        keepKorean: Boolean = false,
+        keepJapanese: Boolean = false,
+        keepChinese: Boolean = false,
+        keepArabic: Boolean = false
+    ): String {
         val filtered = rawLines.map { it.trim() }.filter { line ->
             if (!isMeaningfulText(line)) return@filter false
             when {
                 keepKorean -> line.count { it in '\uAC00'..'\uD7AF' } >= 2
                 keepJapanese -> line.count { it in '\u3040'..'\u30FF' } >= 2
                 keepChinese -> line.count { it in '\u4E00'..'\u9FFF' } >= 2
+                keepArabic -> line.count { it in '\u0600'..'\u06FF' } >= 2
                 else -> line.count { it in 'A'..'Z' || it in 'a'..'z' } >= 2
             }
         }
@@ -559,8 +567,9 @@ class SubtitleService : Service() {
             val tKorean = koreanRecognizer.process(inputImage)
             val tJapanese = japaneseRecognizer.process(inputImage)
             val tChinese = chineseRecognizer.process(inputImage)
+            val tArabic = arabicRecognizer.process(inputImage)
 
-            Tasks.whenAllComplete(tLatin, tKorean, tJapanese, tChinese)
+            Tasks.whenAllComplete(tLatin, tKorean, tJapanese, tChinese, tArabic)
                 .addOnCompleteListener {
                     try {
                         if (isServiceAlive) {
@@ -568,16 +577,19 @@ class SubtitleService : Service() {
                             val korLines = if (tKorean.isSuccessful) tKorean.result.text.split("\n") else emptyList()
                             val japLines = if (tJapanese.isSuccessful) tJapanese.result.text.split("\n") else emptyList()
                             val chiLines = if (tChinese.isSuccessful) tChinese.result.text.split("\n") else emptyList()
+                            val araLines = if (tArabic.isSuccessful) tArabic.result.text.split("\n") else emptyList()
 
                             val hasKor = korLines.joinToString("").count { it in '\uAC00'..'\uD7AF' } >= 2
                             val hasJap = japLines.joinToString("").count { it in '\u3040'..'\u30FF' } >= 2
                             val hasChi = chiLines.joinToString("").count { it in '\u4E00'..'\u9FFF' } >= 2
+                            val hasAra = araLines.joinToString("").count { it in '\u0600'..'\u06FF' } >= 2
 
                             val bestText = when {
-                                hasKor -> extractCleanSingleLanguageLine(korLines, true, false, false)
-                                hasJap -> extractCleanSingleLanguageLine(japLines, false, true, false)
-                                hasChi -> extractCleanSingleLanguageLine(chiLines, false, false, true)
-                                else -> extractCleanSingleLanguageLine(latinLines, false, false, false)
+                                hasAra -> extractCleanSingleLanguageLine(araLines, keepArabic = true)
+                                hasKor -> extractCleanSingleLanguageLine(korLines, keepKorean = true)
+                                hasJap -> extractCleanSingleLanguageLine(japLines, keepJapanese = true)
+                                hasChi -> extractCleanSingleLanguageLine(chiLines, keepChinese = true)
+                                else -> extractCleanSingleLanguageLine(latinLines)
                             }
 
                             if (isMeaningfulText(bestText)) {
@@ -611,10 +623,10 @@ class SubtitleService : Service() {
         val tgt = prefs.getString("tgt", TranslateLanguage.TURKISH) ?: TranslateLanguage.TURKISH
 
         val scriptDetected = when {
+            sourceText.count { it in '\u0600'..'\u06FF' } >= 2 -> TranslateLanguage.ARABIC
             sourceText.count { it in '\uAC00'..'\uD7AF' } >= 2 -> TranslateLanguage.KOREAN
             sourceText.count { it in '\u3040'..'\u30FF' } >= 2 -> TranslateLanguage.JAPANESE
             sourceText.count { it in '\u4E00'..'\u9FFF' } >= 2 -> TranslateLanguage.CHINESE
-            sourceText.count { it in '\u0600'..'\u06FF' } >= 2 -> TranslateLanguage.ARABIC
             sourceText.count { it in '\u0400'..'\u04FF' } >= 2 -> TranslateLanguage.RUSSIAN
             else -> null
         }
@@ -651,13 +663,24 @@ class SubtitleService : Service() {
             Translation.getClient(opts)
         }
 
+        if (downloadingModels.contains(key)) return
+        downloadingModels.add(key)
+
         translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
             .addOnSuccessListener {
+                downloadingModels.remove(key)
                 if (!isServiceAlive) return@addOnSuccessListener
                 translator.translate(text).addOnSuccessListener { translated ->
                     if (isServiceAlive) {
                         displayResult(text, translated)
                     }
+                }
+            }
+            .addOnFailureListener {
+                downloadingModels.remove(key)
+                if (isServiceAlive) {
+                    subtitleView.text = "Dil paketi indirilemedi (İnterneti kontrol edin)"
+                    subtitleView.visibility = View.VISIBLE
                 }
             }
     }
