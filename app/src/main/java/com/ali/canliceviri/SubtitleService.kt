@@ -40,7 +40,6 @@ import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
-import com.google.mlkit.vision.text.arabic.ArabicTextRecognizerOptions
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
@@ -66,7 +65,6 @@ class SubtitleService : Service() {
     private val koreanRecognizer = TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
     private val japaneseRecognizer = TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
     private val chineseRecognizer = TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-    private val arabicRecognizer = TextRecognition.getClient(ArabicTextRecognizerOptions.Builder().build())
 
     private val languageIdentifier = LanguageIdentification.getClient(
         LanguageIdentificationOptions.Builder().setConfidenceThreshold(0.55f).build()
@@ -296,7 +294,7 @@ class SubtitleService : Service() {
             setStroke(2, Color.argb(90, 255, 255, 255))
         }
     }
-        private fun setupFloatingWindows() {
+       private fun setupFloatingWindows() {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val layoutType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -478,8 +476,8 @@ class SubtitleService : Service() {
         })
 
         windowManager.addView(subtitleContainer, subParams)
-        }
-            private fun isMeaningfulText(text: String): Boolean {
+       }
+           private fun isMeaningfulText(text: String): Boolean {
         val cleaned = text.trim()
         if (cleaned.length < 2) return false
         val letterCount = cleaned.count { it.isLetter() }
@@ -492,8 +490,7 @@ class SubtitleService : Service() {
         rawLines: List<String>,
         keepKorean: Boolean = false,
         keepJapanese: Boolean = false,
-        keepChinese: Boolean = false,
-        keepArabic: Boolean = false
+        keepChinese: Boolean = false
     ): String {
         val filtered = rawLines.map { it.trim() }.filter { line ->
             if (!isMeaningfulText(line)) return@filter false
@@ -501,7 +498,6 @@ class SubtitleService : Service() {
                 keepKorean -> line.count { it in '\uAC00'..'\uD7AF' } >= 2
                 keepJapanese -> line.count { it in '\u3040'..'\u30FF' } >= 2
                 keepChinese -> line.count { it in '\u4E00'..'\u9FFF' } >= 2
-                keepArabic -> line.count { it in '\u0600'..'\u06FF' } >= 2
                 else -> line.count { it in 'A'..'Z' || it in 'a'..'z' } >= 2
             }
         }
@@ -567,9 +563,8 @@ class SubtitleService : Service() {
             val tKorean = koreanRecognizer.process(inputImage)
             val tJapanese = japaneseRecognizer.process(inputImage)
             val tChinese = chineseRecognizer.process(inputImage)
-            val tArabic = arabicRecognizer.process(inputImage)
 
-            Tasks.whenAllComplete(tLatin, tKorean, tJapanese, tChinese, tArabic)
+            Tasks.whenAllComplete(tLatin, tKorean, tJapanese, tChinese)
                 .addOnCompleteListener {
                     try {
                         if (isServiceAlive) {
@@ -577,15 +572,12 @@ class SubtitleService : Service() {
                             val korLines = if (tKorean.isSuccessful) tKorean.result.text.split("\n") else emptyList()
                             val japLines = if (tJapanese.isSuccessful) tJapanese.result.text.split("\n") else emptyList()
                             val chiLines = if (tChinese.isSuccessful) tChinese.result.text.split("\n") else emptyList()
-                            val araLines = if (tArabic.isSuccessful) tArabic.result.text.split("\n") else emptyList()
 
                             val hasKor = korLines.joinToString("").count { it in '\uAC00'..'\uD7AF' } >= 2
                             val hasJap = japLines.joinToString("").count { it in '\u3040'..'\u30FF' } >= 2
                             val hasChi = chiLines.joinToString("").count { it in '\u4E00'..'\u9FFF' } >= 2
-                            val hasAra = araLines.joinToString("").count { it in '\u0600'..'\u06FF' } >= 2
 
                             val bestText = when {
-                                hasAra -> extractCleanSingleLanguageLine(araLines, keepArabic = true)
                                 hasKor -> extractCleanSingleLanguageLine(korLines, keepKorean = true)
                                 hasJap -> extractCleanSingleLanguageLine(japLines, keepJapanese = true)
                                 hasChi -> extractCleanSingleLanguageLine(chiLines, keepChinese = true)
@@ -623,7 +615,6 @@ class SubtitleService : Service() {
         val tgt = prefs.getString("tgt", TranslateLanguage.TURKISH) ?: TranslateLanguage.TURKISH
 
         val scriptDetected = when {
-            sourceText.count { it in '\u0600'..'\u06FF' } >= 2 -> TranslateLanguage.ARABIC
             sourceText.count { it in '\uAC00'..'\uD7AF' } >= 2 -> TranslateLanguage.KOREAN
             sourceText.count { it in '\u3040'..'\u30FF' } >= 2 -> TranslateLanguage.JAPANESE
             sourceText.count { it in '\u4E00'..'\u9FFF' } >= 2 -> TranslateLanguage.CHINESE
