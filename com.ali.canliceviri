@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.projection.MediaProjectionManager
@@ -49,6 +50,7 @@ import com.google.mlkit.nl.translate.TranslateLanguage
 import com.google.mlkit.nl.translate.TranslateRemoteModel
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.TranslatorOptions
+import java.io.File
 
 class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
 
@@ -63,6 +65,7 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
     private var secretTapCount = 0
 
     private val PRO_PRODUCT_ID = "pro_altyazi_ozellikleri"
+    private val PRIVACY_URL = "https://alibt56.github.io/Canl-ceviri/gizlilik.html"
     private val REQ_OVERLAY = 101
     private val REQ_PROJECTION = 102
 
@@ -105,6 +108,7 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
 
         super.onCreate(savedInstanceState)
         supportActionBar?.hide()
+        restoreModelsFromPermanentStorage()
         projectionManager = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
         setupBilling()
 
@@ -255,7 +259,7 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
         }
 
         downloadStatusText = TextView(this).apply {
-            text = "Kalıcı Dil Paketleri: Kontrol ediliyor..."
+            text = "Kalıcı Depolama: Kontrol ediliyor..."
             textSize = 13f
             setTextColor(Color.parseColor("#B0BEC5"))
             setPadding(0, 18, 0, 14)
@@ -460,10 +464,58 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
         proCard.addView(btnUpgrade)
 
         mainLayout.addView(proCard)
+
+        // Alt Gizlilik İlkesi Bağlantısı
+        val privacyLink = TextView(this).apply {
+            text = "Gizlilik İlkesi ve Veri Güvenliği Politikası"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            paintFlags = paintFlags or Paint.UNDERLINE_TEXT_FLAG
+            setTextColor(Color.parseColor("#64B5F6"))
+            setPadding(16, 12, 16, 24)
+            setOnClickListener {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(PRIVACY_URL)))
+                } catch (_: Exception) {
+                    Toast.makeText(this@MainActivity, PRIVACY_URL, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        mainLayout.addView(privacyLink)
+
         scroll.addView(mainLayout)
         setContentView(scroll)
 
         refreshInstalledModelsStatus()
+    }
+
+    // ML Kit cacheDir içindeki modelleri kalıcı filesDir (Kullanıcı Bilgisi) alanına yedekler ve önbelleği temizler
+    private fun moveModelsToPermanentStorage() {
+        try {
+            val permanentRoot = File(filesDir, "sublive_kalici_diller")
+            if (!permanentRoot.exists()) permanentRoot.mkdirs()
+
+            cacheDir.listFiles()?.forEach { child ->
+                if (child.name.contains("mlkit", ignoreCase = true) || child.name.contains("translate", ignoreCase = true)) {
+                    val dest = File(permanentRoot, child.name)
+                    child.copyRecursively(dest, overwrite = true)
+                    child.deleteRecursively()
+                }
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun restoreModelsFromPermanentStorage() {
+        try {
+            val permanentRoot = File(filesDir, "sublive_kalici_diller")
+            if (!permanentRoot.exists()) return
+            permanentRoot.listFiles()?.forEach { savedDir ->
+                val targetInCache = File(cacheDir, savedDir.name)
+                if (!targetInCache.exists() || (targetInCache.listFiles()?.isEmpty() == true)) {
+                    savedDir.copyRecursively(targetInCache, overwrite = true)
+                }
+            }
+        } catch (_: Exception) {}
     }
 
     private fun createCard(bgColor: Int): LinearLayout {
@@ -483,21 +535,22 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
     }
 
     private fun refreshInstalledModelsStatus() {
+        restoreModelsFromPermanentStorage()
         val modelManager = RemoteModelManager.getInstance()
         modelManager.getDownloadedModels(TranslateRemoteModel::class.java)
             .addOnSuccessListener { models ->
                 val codes = models.map { it.language }.toSet()
                 val installedCount = autoSourceLanguages.count { codes.contains(it) }
                 if (installedCount >= 2) {
-                    downloadStatusText.text = "Kalıcı Depolama: $installedCount dil paketi cihazda kayıtlı ✓"
+                    downloadStatusText.text = "Kullanıcı Bilgisi Depolaması: $installedCount dil paketi kalıcı ✓"
                     downloadStatusText.setTextColor(Color.parseColor("#81C784"))
                 } else {
-                    downloadStatusText.text = "Kalıcı Depolama: Henüz dil paketi indirilmedi"
+                    downloadStatusText.text = "Kullanıcı Bilgisi Depolaması: Henüz dil paketi indirilmedi"
                     downloadStatusText.setTextColor(Color.parseColor("#FFB74D"))
                 }
             }
             .addOnFailureListener {
-                downloadStatusText.text = "Kalıcı Depolama: Paket durumu kontrol edilemedi"
+                downloadStatusText.text = "Kullanıcı Bilgisi Depolaması: Paket durumu kontrol edilemedi"
             }
     }
 
@@ -532,7 +585,7 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
         val sources = autoSourceLanguages.filter { it != tgt }
 
         btnDownloadPacks.isEnabled = false
-        downloadStatusText.text = "Kalıcı Depolamaya İndiriliyor: 0 / ${sources.size}..."
+        downloadStatusText.text = "Kalıcı Alana İndiriliyor: 0 / ${sources.size}..."
         downloadStatusText.setTextColor(Color.parseColor("#4DD0E1"))
 
         var completed = 0
@@ -558,8 +611,9 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
 
     private fun updateDownloadProgress(completed: Int, failed: Int, total: Int) {
         val done = completed + failed
-        downloadStatusText.text = "Kalıcı Depolamaya İndiriliyor: $done / $total..."
+        downloadStatusText.text = "Kalıcı Alana İndiriliyor: $done / $total..."
         if (done >= total) {
+            moveModelsToPermanentStorage()
             btnDownloadPacks.isEnabled = true
             refreshInstalledModelsStatus()
         }
@@ -665,6 +719,7 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
             )
             return
         }
+        restoreModelsFromPermanentStorage()
         startActivityForResult(projectionManager.createScreenCaptureIntent(), REQ_PROJECTION)
     }
 
