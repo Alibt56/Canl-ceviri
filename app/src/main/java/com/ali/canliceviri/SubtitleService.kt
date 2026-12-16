@@ -44,6 +44,7 @@ import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
 import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import java.io.File
 
 class SubtitleService : Service() {
 
@@ -108,12 +109,12 @@ class SubtitleService : Service() {
                 val h = resources.displayMetrics.heightPixels
                 recreateDisplayAndRepositionBox(w, h)
             }
-        }, 250)
+        }, 200)
     }
 
     private fun recreateDisplayAndRepositionBox(newW: Int, newH: Int) {
         if (newW <= 0 || newH <= 0) return
-        setupVirtualDisplayOnce()
+        updateVirtualDisplaySize(newW, newH)
         if (::scanBox.isInitialized && ::scanParams.isInitialized) {
             val isLandscape = newW > newH
             scanParams.width = if (isLandscape) (newW * 0.72).toInt() else (newW * 0.88).toInt()
@@ -147,6 +148,7 @@ class SubtitleService : Service() {
         }
 
         try {
+            restoreModelsFromPermanentStorage()
             isServiceAlive = true
             startForegroundNotification()
             if (!::subtitleContainer.isInitialized) {
@@ -163,7 +165,9 @@ class SubtitleService : Service() {
                 }
             }, handler)
 
-            setupVirtualDisplayOnce()
+            val w = resources.displayMetrics.widthPixels.coerceAtLeast(1)
+            val h = resources.displayMetrics.heightPixels.coerceAtLeast(1)
+            updateVirtualDisplaySize(w, h)
             handler.removeCallbacks(scanLoop)
             handler.post(scanLoop)
         } catch (_: Exception) {
@@ -171,6 +175,19 @@ class SubtitleService : Service() {
         }
 
         return START_NOT_STICKY
+    }
+
+    private fun restoreModelsFromPermanentStorage() {
+        try {
+            val permanentRoot = File(filesDir, "sublive_kalici_diller")
+            if (!permanentRoot.exists()) return
+            permanentRoot.listFiles()?.forEach { savedDir ->
+                val targetInCache = File(cacheDir, savedDir.name)
+                if (!targetInCache.exists() || (targetInCache.listFiles()?.isEmpty() == true)) {
+                    savedDir.copyRecursively(targetInCache, overwrite = true)
+                }
+            }
+        } catch (_: Exception) {}
     }
 
     private fun shutdownSafely() {
@@ -228,22 +245,21 @@ class SubtitleService : Service() {
         }
     }
 
-    private fun setupVirtualDisplayOnce() {
-        val metrics = resources.displayMetrics
-        val w = metrics.widthPixels.coerceAtLeast(1)
-        val h = metrics.heightPixels.coerceAtLeast(1)
-        val density = metrics.densityDpi
-
+    // DİKKAT: Ekran döndüğünde virtualDisplay.release() ÇAĞRILMAZ; resize() ile oturum canlı tutulur
+    private fun updateVirtualDisplaySize(w: Int, h: Int) {
+        val density = resources.displayMetrics.densityDpi
         currentDisplayW = w
         currentDisplayH = h
 
-        try { virtualDisplay?.release() } catch (_: Exception) {}
-        try { imageReader?.close() } catch (_: Exception) {}
+        val oldReader = imageReader
+        val newReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
+        imageReader = newReader
 
-        imageReader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 2)
         if (virtualDisplay != null) {
-            virtualDisplay?.resize(w, h, density)
-            virtualDisplay?.surface = imageReader?.surface
+            try {
+                virtualDisplay?.surface = newReader.surface
+                virtualDisplay?.resize(w, h, density)
+            } catch (_: Exception) {}
         } else {
             virtualDisplay = mediaProjection?.createVirtualDisplay(
                 "CanliCeviriEkran",
@@ -251,11 +267,12 @@ class SubtitleService : Service() {
                 h,
                 density,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                imageReader?.surface,
+                newReader.surface,
                 null,
                 null
             )
         }
+        try { oldReader?.close() } catch (_: Exception) {}
     }
 
     private fun applySavedStyle() {
@@ -469,6 +486,22 @@ class SubtitleService : Service() {
         return letterRatio >= 0.45f
     }
 
+    // Çift dil (Korece + İngilizce) üst üste binmiş altyazılarda yalnızca tek ve en temiz dil satırını seçer
+    private fun extractCleanSingleLanguageLine(rawLines: List<String>, keepKorean: Boolean, keepJapanese: Boolean, keepChinese: Boolean): String {
+        val filtered = rawLines.map { it.trim() }.filter { line ->
+            if (!isMeaningfulText(line)) return@filter false
+            when {
+                keepKorean -> line.count { it in '\uAC00'..'\uD7AF' } >= 2
+                keepJapanese -> line.count { it in '\u3040'..'\u30FF' } >= 2
+                keepChinese -> line.count { it in '\u4E00'..'\u9FFF' } >= 2
+                else -> line.count { it in 'A'..'Z' || it in 'a'..'z' } >= 2
+            }
+        }
+        return (if (filtered.isNotEmpty()) filtered.joinToString(" ") else rawLines.joinToString(" "))
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
     private fun processLatestFrame() {
         if (!isServiceAlive || isProcessing) return
         val reader = imageReader ?: return
@@ -503,8 +536,8 @@ class SubtitleService : Service() {
             val scaleX = imgW.toFloat() / screenW
             val scaleY = imgH.toFloat() / screenH
 
-            val padX = (scanParams.width * 0.05f).toInt()
-            val padY = (scanParams.height * 0.12f).toInt()
+            val padX = (scanParams.width * 0.04f).toInt()
+            val padY = (scanParams.height * 0.08f).toInt()
 
             val cropX = ((scanParams.x - padX) * scaleX).toInt().coerceIn(0, (imgW - 20).coerceAtLeast(0))
             val cropY = ((scanParams.y - padY) * scaleY).toInt().coerceIn(0, (imgH - 20).coerceAtLeast(0))
@@ -531,17 +564,21 @@ class SubtitleService : Service() {
                 .addOnCompleteListener {
                     try {
                         if (isServiceAlive) {
-                            val latinTxt = if (tLatin.isSuccessful) tLatin.result.text.replace("\n", " ").trim() else ""
-                            val korTxt = if (tKorean.isSuccessful) tKorean.result.text.replace("\n", " ").trim() else ""
-                            val japTxt = if (tJapanese.isSuccessful) tJapanese.result.text.replace("\n", " ").trim() else ""
-                            val chiTxt = if (tChinese.isSuccessful) tChinese.result.text.replace("\n", " ").trim() else ""
+                            val latinLines = if (tLatin.isSuccessful) tLatin.result.text.split("\n") else emptyList()
+                            val korLines = if (tKorean.isSuccessful) tKorean.result.text.split("\n") else emptyList()
+                            val japLines = if (tJapanese.isSuccessful) tJapanese.result.text.split("\n") else emptyList()
+                            val chiLines = if (tChinese.isSuccessful) tChinese.result.text.split("\n") else emptyList()
+
+                            val hasKor = korLines.joinToString("").count { it in '\uAC00'..'\uD7AF' } >= 2
+                            val hasJap = japLines.joinToString("").count { it in '\u3040'..'\u30FF' } >= 2
+                            val hasChi = chiLines.joinToString("").count { it in '\u4E00'..'\u9FFF' } >= 2
 
                             val bestText = when {
-                                korTxt.count { it in '\uAC00'..'\uD7AF' } >= 2 -> korTxt
-                                japTxt.count { it in '\u3040'..'\u30FF' } >= 2 -> japTxt
-                                chiTxt.count { it in '\u4E00'..'\u9FFF' } >= 2 -> chiTxt
-                                else -> latinTxt
-                            }.replace(Regex("\\s+"), " ").trim()
+                                hasKor -> extractCleanSingleLanguageLine(korLines, true, false, false)
+                                hasJap -> extractCleanSingleLanguageLine(japLines, false, true, false)
+                                hasChi -> extractCleanSingleLanguageLine(chiLines, false, false, true)
+                                else -> extractCleanSingleLanguageLine(latinLines, false, false, false)
+                            }
 
                             if (isMeaningfulText(bestText)) {
                                 emptyCount = 0
