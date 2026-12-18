@@ -606,72 +606,74 @@ class SubtitleService : Service() {
             isProcessing = false
         }
     }
+    private var lastTranslatedKey = ""
 
     private fun autoDetectAndTranslate(sourceText: String) {
-        if (!isServiceAlive || sourceText == lastText) return
-        lastText = sourceText
+        if (!isServiceAlive) return
+        val normalized = sourceText.trim()
+        if (normalized.length < 2 || normalized == lastText) return
+        lastText = normalized
 
         val prefs = getSharedPreferences("ceviri_ayar", Context.MODE_PRIVATE)
         val tgt = prefs.getString("tgt", TranslateLanguage.TURKISH) ?: TranslateLanguage.TURKISH
 
         val scriptDetected = when {
-            sourceText.count { it in '\uAC00'..'\uD7AF' } >= 2 -> TranslateLanguage.KOREAN
-            sourceText.count { it in '\u3040'..'\u30FF' } >= 2 -> TranslateLanguage.JAPANESE
-            sourceText.count { it in '\u4E00'..'\u9FFF' } >= 2 -> TranslateLanguage.CHINESE
-            sourceText.count { it in '\u0400'..'\u04FF' } >= 2 -> TranslateLanguage.RUSSIAN
+            normalized.count { it in '\uAC00'..'\uD7AF' } >= 2 -> TranslateLanguage.KOREAN
+            normalized.count { it in '\u3040'..'\u30FF' } >= 2 -> TranslateLanguage.JAPANESE
+            normalized.count { it in '\u4E00'..'\u9FFF' } >= 2 -> TranslateLanguage.CHINESE
+            normalized.count { it in '\u0600'..'\u06FF' } >= 2 -> TranslateLanguage.ARABIC
+            normalized.count { it in '\u0400'..'\u04FF' } >= 2 -> TranslateLanguage.RUSSIAN
             else -> null
         }
 
         if (scriptDetected != null) {
-            translateWithPair(sourceText, scriptDetected, tgt)
+            translateWithPair(normalized, scriptDetected, tgt)
             return
         }
 
-        languageIdentifier.identifyLanguage(sourceText)
+        languageIdentifier.identifyLanguage(normalized)
             .addOnSuccessListener { langCode ->
-                if (!isServiceAlive) return@addOnSuccessListener
+                if (!isServiceAlive || normalized != lastText) return@addOnSuccessListener
                 val detectedSrc = if (langCode == "und") {
                     TranslateLanguage.ENGLISH
                 } else {
                     TranslateLanguage.fromLanguageTag(langCode) ?: TranslateLanguage.ENGLISH
                 }
+                // Kaynak dil ile hedef dil aynıysa orijinal metni ekrana basıp takılma yapma
                 if (detectedSrc == tgt) {
-                    displayResult(sourceText, sourceText)
                     return@addOnSuccessListener
                 }
-                translateWithPair(sourceText, detectedSrc, tgt)
+                translateWithPair(normalized, detectedSrc, tgt)
             }
             .addOnFailureListener {
-                if (isServiceAlive) translateWithPair(sourceText, TranslateLanguage.ENGLISH, tgt)
+                if (isServiceAlive && normalized == lastText) {
+                    translateWithPair(normalized, TranslateLanguage.ENGLISH, tgt)
+                }
             }
     }
 
     private fun translateWithPair(text: String, src: String, tgt: String) {
-        if (!isServiceAlive) return
-        val key = "${src}_$tgt"
-        val translator = translators.getOrPut(key) {
+        if (!isServiceAlive || src == tgt) return
+        val cacheKey = "${src}_${tgt}_$text"
+        if (cacheKey == lastTranslatedKey) return
+
+        val pairKey = "${src}_$tgt"
+        val translator = translators.getOrPut(pairKey) {
             val opts = TranslatorOptions.Builder().setSourceLanguage(src).setTargetLanguage(tgt).build()
             Translation.getClient(opts)
         }
 
-        if (downloadingModels.contains(key)) return
-        downloadingModels.add(key)
-
         translator.downloadModelIfNeeded(DownloadConditions.Builder().build())
             .addOnSuccessListener {
-                downloadingModels.remove(key)
-                if (!isServiceAlive) return@addOnSuccessListener
+                if (!isServiceAlive || text != lastText) return@addOnSuccessListener
                 translator.translate(text).addOnSuccessListener { translated ->
-                    if (isServiceAlive) {
-                        displayResult(text, translated)
+                    if (!isServiceAlive || text != lastText) return@addOnSuccessListener
+                    val cleanOut = translated.trim()
+                    // Çevrilen metin orijinalle birebir aynıysa (henüz çevrilmediyse) ekrana basma
+                    if (cleanOut.isNotEmpty() && !cleanOut.equals(text, ignoreCase = true)) {
+                        lastTranslatedKey = cacheKey
+                        displayResult(text, cleanOut)
                     }
-                }
-            }
-            .addOnFailureListener {
-                downloadingModels.remove(key)
-                if (isServiceAlive) {
-                    subtitleView.text = "Dil paketi indirilemedi (İnterneti kontrol edin)"
-                    subtitleView.visibility = View.VISIBLE
                 }
             }
     }
@@ -681,12 +683,16 @@ class SubtitleService : Service() {
         val isPro = prefs.getBoolean("is_pro", false)
         val isBilingual = isPro && prefs.getBoolean("bilingual_mode", false)
 
-        subtitleView.text = if (isBilingual && original != translated) {
+        val finalDisplay = if (isBilingual && !original.equals(translated, ignoreCase = true)) {
             "$original\n$translated"
         } else {
             translated
         }
-        subtitleView.visibility = View.VISIBLE
+
+        if (subtitleView.text.toString() != finalDisplay || subtitleView.visibility != View.VISIBLE) {
+            subtitleView.text = finalDisplay
+            subtitleView.visibility = View.VISIBLE
+        }
 
         if (isPro && translated.length >= 3) {
             saveToHistory(prefs, translated)
