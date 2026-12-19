@@ -465,7 +465,6 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
 
         mainLayout.addView(proCard)
 
-        // Alt Gizlilik İlkesi Bağlantısı
         val privacyLink = TextView(this).apply {
             text = "Gizlilik İlkesi ve Veri Güvenliği Politikası"
             textSize = 13f
@@ -487,9 +486,76 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
         setContentView(scroll)
 
         refreshInstalledModelsStatus()
+        playSplashAndMaybeTutorial(scroll, prefs)
     }
 
-    // ML Kit cacheDir içindeki modelleri kalıcı filesDir (Kullanıcı Bilgisi) alanına yedekler ve önbelleği temizler
+    private fun playSplashAndMaybeTutorial(mainContent: View, prefs: android.content.SharedPreferences) {
+        mainContent.alpha = 0f
+        mainContent.scaleX = 0.96f
+        mainContent.scaleY = 0.96f
+
+        mainContent.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(650)
+            .withEndAction {
+                val tutorialDone = prefs.getBoolean("tutorial_done", false)
+                if (!tutorialDone) {
+                    showTutorialStep(0, prefs)
+                }
+            }
+            .start()
+    }
+
+    private fun showTutorialStep(step: Int, prefs: android.content.SharedPreferences) {
+        val steps = listOf(
+            Triple(
+                "1/3 • Canlı Çeviriyi Başlatma",
+                "Mavi 'CANLI ÇEVİRİYİ BAŞLAT' tuşu ekran yakalamayı açar.\n\nSarı çerçeveyi videodaki altyazının üzerine sürükleyip boyutlandırın ve ▶ tuşuna dokunun.",
+                "İleri"
+            ),
+            Triple(
+                "2/3 • Kalıcı Çevrimdışı Diller",
+                "'Çevrimdışı Dil Paketlerini İndir' tuşuyla dilleri cihazın kalıcı depolama alanına (Kullanıcı Bilgisi) indirirsiniz.\n\nÖnbelleği temizleseniz bile diller silinmez.",
+                "İleri"
+            ),
+            Triple(
+                "3/3 • PRO Özellikler",
+                "• Çift Dil (Orijinal + Çeviri)\n• 0.2s - 0.4s Turbo Tarama Hızı\n• Yazı Boyutu, Renk ve Saydamlık\n• Çeviri Geçmişi ve Kopyalama\n\nBu özellikleri sadece PRO sürümde kullanabilirsiniz. PRO sürümü şimdi incelemek ister misiniz?",
+                "PRO'ya Göz At"
+            )
+        )
+
+        if (step >= steps.size) {
+            prefs.edit().putBoolean("tutorial_done", true).apply()
+            return
+        }
+
+        val (title, message, positiveLabel) = steps[step]
+
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setMessage(message)
+            .setCancelable(false)
+            .setNeutralButton("Öğreticiyi Atla") { dialog, _ ->
+                prefs.edit().putBoolean("tutorial_done", true).apply()
+                dialog.dismiss()
+            }
+            .setPositiveButton(positiveLabel) { dialog, _ ->
+                dialog.dismiss()
+                if (step < steps.size - 1) {
+                    showTutorialStep(step + 1, prefs)
+                } else {
+                    prefs.edit().putBoolean("tutorial_done", true).apply()
+                    if (!isProUnlocked()) {
+                        launchPurchaseFlow()
+                    }
+                }
+            }
+            .show()
+    }
+
     private fun moveModelsToPermanentStorage() {
         try {
             val permanentRoot = File(filesDir, "sublive_kalici_diller")
