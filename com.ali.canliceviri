@@ -367,6 +367,7 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
         }
         proCard.addView(lblSize)
         proCard.addView(seekSize)
+
         val savedAlpha = prefs.getInt("bg_alpha", 85)
         val lblAlpha = TextView(this).apply {
             text = "Arka Plan Saydamlığı [PRO]: %$savedAlpha"
@@ -561,11 +562,11 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
             val permanentRoot = File(filesDir, "sublive_kalici_diller")
             if (!permanentRoot.exists()) permanentRoot.mkdirs()
 
-            cacheDir.listFiles()?.forEach { child ->
-                if (child.name.contains("mlkit", ignoreCase = true) || child.name.contains("translate", ignoreCase = true)) {
+            val realCache = File(applicationInfo.dataDir, "cache")
+            realCache.listFiles()?.forEach { child ->
+                if ((child.isDirectory && child.walkTopDown().any { it.isFile }) || (child.isFile && child.length() > 0)) {
                     val dest = File(permanentRoot, child.name)
                     child.copyRecursively(dest, overwrite = true)
-                    child.deleteRecursively()
                 }
             }
         } catch (_: Exception) {}
@@ -575,10 +576,13 @@ class MainActivity : AppCompatActivity(), PurchasesUpdatedListener {
         try {
             val permanentRoot = File(filesDir, "sublive_kalici_diller")
             if (!permanentRoot.exists()) return
+            val realCache = File(applicationInfo.dataDir, "cache")
+            if (!realCache.exists()) realCache.mkdirs()
+
             permanentRoot.listFiles()?.forEach { savedDir ->
-                val targetInCache = File(cacheDir, savedDir.name)
-                if (!targetInCache.exists() || (targetInCache.listFiles()?.isEmpty() == true)) {
-                    savedDir.copyRecursively(targetInCache, overwrite = true)
+                val target = File(realCache, savedDir.name)
+                if (!target.exists() || target.walkTopDown().count { it.isFile } == 0) {
+                    savedDir.copyRecursively(target, overwrite = true)
                 }
             }
         } catch (_: Exception) {}
